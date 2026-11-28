@@ -16,6 +16,7 @@ from experiment_controller import (
     classify_failure,
     fingerprint_case,
     latest_cases,
+    launch_argv,
     outstanding_charges,
     ports_available,
     readiness,
@@ -512,3 +513,24 @@ def test_r05_pipeline_ablation_registered_for_eight_devices(manifest):
     invalid["cases"].append(case)
     with pytest.raises(ValueError, match="eight devices"):
         validate(invalid)
+
+
+def test_launch_argv_uses_case_source(manifest):
+    case = {
+        "adapter": "R01.CLEAN4.B0",
+        "source_root": "/other/checkout",
+        "source_sha": "1" * 40,
+        "launcher": "/other/checkout/launch.sh",
+    }
+    argv = launch_argv(manifest, case, "/tmp/output")
+    assert argv == [
+        "bash",
+        case["launcher"],
+        "--inside",
+        case["source_root"],
+        "B0",
+        "/tmp/output/run",
+    ]
+    plain = launch_argv(manifest, {"adapter": case["adapter"]}, "/tmp/output")
+    assert plain[1] == manifest["launcher"]
+    assert plain[3] == manifest["source_root"]

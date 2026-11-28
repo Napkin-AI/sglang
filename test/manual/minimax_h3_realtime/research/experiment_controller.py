@@ -150,6 +150,19 @@ def absolute_path(value):
     return isinstance(value, str) and Path(value).is_absolute()
 
 
+def launch_argv(manifest, case, output):
+    """Launch the checkout that preflight validated for this case."""
+    source = case_source(manifest, case)
+    return [
+        "bash",
+        source["launcher"],
+        "--inside",
+        source["source_root"],
+        REGISTRY[case["adapter"]][0],
+        str(Path(output) / "run"),
+    ]
+
+
 def case_source(manifest, case):
     return {
         "source_root": case.get("source_root", manifest["source_root"]),
@@ -1316,14 +1329,7 @@ def campaign(manifest, directory, config=None):
             output = directory / "cases" / case_id
             output.mkdir(parents=True)
             env = launch_environment(manifest, case, directory / "cases")
-            argv = [
-                "bash",
-                manifest["launcher"],
-                "--inside",
-                manifest["source_root"],
-                REGISTRY[case["adapter"]][0],
-                str(output / "run"),
-            ]
+            argv = launch_argv(manifest, case, output)
             attempt = 0
             while True:
                 run_id = uuid.uuid4().hex
