@@ -19,3 +19,7 @@ python test/manual/minimax_h3_realtime/research/p10_integration_gate.py /operato
 The separate baseline/candidate bundles must use the same evidence-root directory for their relative artifact paths. Contract hash uses SHA256 of sorted compact JSON; quality receipt hashes use the same serialization of the full respective bundle. Every run declares completed/failed status, warmup/diagnostic/profiled flags, source SHA/dirty state, exact client boundary, fallback state, actual media, rank records and artifact proofs. See the gate implementation for field-level schema; no fabricated sample performance file is supplied.
 
 No measured latency ledger exists yet, so residual seconds to target, candidate ranking and best integrated configuration remain unavailable. P10 is not a completed A3 exit. A5 absence is not the current blocker: the blocked requirement is unexecuted A3 evidence under the user's no-tests/no-hardware instruction. Later eight-A5 target validation is independently pending. Public checkpoint IDs and hashes must come from the verified operator manifest, not guessed from historical branches.
+
+## Corrective increment
+
+Phase 5 matrix and candidate inventory refreshed; experimental optimizations remain independent. Static inspection only. No execution validation.

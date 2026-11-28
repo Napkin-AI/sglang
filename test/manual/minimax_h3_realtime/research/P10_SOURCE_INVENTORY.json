@@ -6,7 +6,7 @@
       "package": "P03",
       "status": "PARTIAL_IMPLEMENTATION",
       "branch": "feat/minimax-h3-p03-output-overlap",
-      "sha": "d571397a3b71261065fe4051ab1a2e26949f3d9f",
+      "sha": "ed35a0d19fca0721001efabdd29e95acc456a189",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
@@ -29,7 +29,7 @@
     "P04": {
       "status": "PARTIAL_IMPLEMENTATION",
       "branch": "feat/minimax-h3-p04-residency",
-      "sha": "8cf9929f8a7d98afecf3a165e424c996caa818a6",
+      "sha": "089a917c67c8c0291e12172cfc56c639b0a1eadb",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
@@ -46,7 +46,7 @@
     "P05": {
       "status": "PARTIAL_IMPLEMENTATION",
       "branch": "feat/minimax-h3-p05-adaln",
-      "sha": "e2452d2bac0f2de23cc3a967e81d51c384d98845",
+      "sha": "1eced78cd9cb6622b32cc50c146eba3e8a7d422d",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
@@ -60,7 +60,7 @@
     },
     "P06": {
       "status": "PARTIAL_IMPLEMENTATION",
-      "sha": "873ef41487b19d7f53b17d2f1d2c1f7046ad2cd1",
+      "sha": "ee6603524aaa7bedda48487e2b4e3f28cee19632",
       "branch": "feat/minimax-h3-p06-continuation",
       "remote_verified": true,
       "cpu_tests_run": false,
@@ -91,7 +91,7 @@
     "P09": {
       "status": "PARTIAL_IMPLEMENTATION",
       "branch": "feat/minimax-h3-p09-mindie",
-      "sha": "0c1d51f3fdcf79233daa25e65df2cdac93920045",
+      "sha": "396009dbaad086d95abe5c42ed6c4e24516172ba",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
