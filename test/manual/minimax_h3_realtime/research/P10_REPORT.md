@@ -23,3 +23,5 @@ No measured latency ledger exists yet, so residual seconds to target, candidate 
 ## Corrective increment
 
 Phase 5 matrix and candidate inventory refreshed; experimental optimizations remain independent. Static inspection only. No execution validation.
+
+Latest corrective increments add request-prepared AdaLN tables and opt-in NPU owner-audio execution alongside distributed video tile owners. Phase 5 must check all-stream completion, AV receipts and cancellation. Current pins are recorded in P10_SOURCE_INVENTORY.json.

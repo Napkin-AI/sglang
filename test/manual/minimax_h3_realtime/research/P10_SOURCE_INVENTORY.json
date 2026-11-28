@@ -29,7 +29,7 @@
     "P04": {
       "status": "PARTIAL_IMPLEMENTATION",
       "branch": "feat/minimax-h3-p04-residency",
-      "sha": "089a917c67c8c0291e12172cfc56c639b0a1eadb",
+      "sha": "379051509f28d32329920c5c151531313609a18e",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
@@ -46,7 +46,7 @@
     "P05": {
       "status": "PARTIAL_IMPLEMENTATION",
       "branch": "feat/minimax-h3-p05-adaln",
-      "sha": "1eced78cd9cb6622b32cc50c146eba3e8a7d422d",
+      "sha": "d53d55f551f55bea37362babc47467915a44951b",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
@@ -60,7 +60,7 @@
     },
     "P06": {
       "status": "PARTIAL_IMPLEMENTATION",
-      "sha": "ee6603524aaa7bedda48487e2b4e3f28cee19632",
+      "sha": "17e075e87ec11582cf7ec653d444ecd271b3ae08",
       "branch": "feat/minimax-h3-p06-continuation",
       "remote_verified": true,
       "cpu_tests_run": false,

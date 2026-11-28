@@ -113,5 +113,52 @@
       "P09 optional dependencies with native lanes"
     ]
   },
-  "A5": "separate later target validation"
+  "A5": "separate later target validation",
+  "laser_topologies": [
+    {
+      "tp": 1,
+      "sp": 8,
+      "heads": 56,
+      "padded": 56
+    },
+    {
+      "tp": 2,
+      "sp": 8,
+      "heads": 28,
+      "padded": 32
+    },
+    {
+      "tp": 4,
+      "sp": 4,
+      "heads": 14,
+      "padded": 16
+    },
+    {
+      "tp": 8,
+      "sp": 2,
+      "heads": 7,
+      "padded": 8
+    },
+    {
+      "tp": 8,
+      "sp": 1,
+      "heads": 7,
+      "padded": 7
+    }
+  ],
+  "laser_tp8_sp1": "7 native heads pending exact provider requirement; validate any requested global 56-to-64 mode before admission",
+  "adaln_cases": [
+    "complete schedule agreement before loop",
+    "zero TP cache votes in denoise forward",
+    "offline sidecar checkpoint/TP mismatch rejection",
+    "immutable sidecar projection weight omission",
+    "cold/warm online host tier",
+    "HyperFlow excluded from timestep-only memo"
+  ],
+  "distributed_execution_cases": [
+    "rank0 audio on NPU side stream with distributed video tile owners",
+    "resident audio required",
+    "component prefetch off/on",
+    "decode cancellation drains owner future"
+  ]
 }
