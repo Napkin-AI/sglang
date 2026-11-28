@@ -153,12 +153,23 @@
     "offline sidecar checkpoint/TP mismatch rejection",
     "immutable sidecar projection weight omission",
     "cold/warm online host tier",
-    "HyperFlow excluded from timestep-only memo"
+    "HyperFlow excluded from timestep-only memo",
+    "single complete-table hit vote per request",
+    "request-context cleanup on success/cancellation/failure",
+    "projection bias and time-embedding invalidation",
+    "no active table replacement across request contexts"
   ],
   "distributed_execution_cases": [
     "rank0 audio on NPU side stream with distributed video tile owners",
     "resident audio required",
     "component prefetch off/on",
     "decode cancellation drains owner future"
-  ]
+  ],
+  "pending_implementation_interfaces": {
+    "P05": "H3 dense W8A8 has no grouped-MoE group_list/group_list_type producer-consumer adapter. TP8/SP1 head-count alignment requirement is absent from inspected Laser wrapper. Immutable sidecar startup omits original projection modules and rejects source updates.",
+    "P03": "Decoder temporal blend/finish and replicated stage output validation currently require reconstructed tensors on all decode ranks. Root-only gather needs corresponding non-owner return and validation semantics.",
+    "P09": "Further provider-specific changes require installed exported signatures and SKU inventory, as requested.",
+    "P04": "GLM external-AR handoff state cannot carry H3 packed AV denoise state. Component placement requires an H3 handoff adapter for native Req/state and group ownership.",
+    "P06": "Realtime adapters cover other models. H3 lacks a continuation/session adapter and boundary-frame/latent-tail request contract. Existing client RGB continuation still uses completed video jobs."
+  }
 }

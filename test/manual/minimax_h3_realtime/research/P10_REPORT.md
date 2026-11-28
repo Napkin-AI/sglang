@@ -25,3 +25,5 @@ No measured latency ledger exists yet, so residual seconds to target, candidate 
 Phase 5 matrix and candidate inventory refreshed; experimental optimizations remain independent. Static inspection only. No execution validation.
 
 Latest corrective increments add request-prepared AdaLN tables and opt-in NPU owner-audio execution alongside distributed video tile owners. Phase 5 must check all-stream completion, AV receipts and cancellation. Current pins are recorded in P10_SOURCE_INVENTORY.json.
+
+Latest inventory now records complete branch diffs from each independent implementation base, including P03 e019ffb5ca9e1f7bc04cdc96705fcd039e7b5bf2 or its current descendant. Request-context AdaLN tables, warm-table agreement, bias/time-embedding invalidation and cleanup are in the acceptance matrix. Remaining interface work is recorded per package in P10_SOURCE_INVENTORY.json.
