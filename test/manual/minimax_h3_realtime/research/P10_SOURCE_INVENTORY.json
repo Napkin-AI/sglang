@@ -6,7 +6,7 @@
       "package": "P03",
       "status": "CODE_COMPLETE / DEVICE_VALIDATION_PENDING",
       "branch": "feat/minimax-h3-p03-output-overlap",
-      "sha": "40aaa5bc6eb5905aeadc2fb86a3dd71356f7804a",
+      "sha": "b914a582c67f8261abca23ff875f59e746981e03",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
@@ -56,7 +56,7 @@
     "P05": {
       "status": "PARTIAL_IMPLEMENTATION",
       "branch": "feat/minimax-h3-p05-adaln",
-      "sha": "f0b7b9b62151f264743d0abf4f65a96bce65e694",
+      "sha": "6a8ba0a095de9d0f912c1b2bafe3f1c36e7eedbf",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
@@ -71,11 +71,12 @@
         "python/sglang/multimodal_gen/runtime/models/dits/minimax_h3_adaln_cache.py",
         "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py",
         "python/sglang/multimodal_gen/tools/build_minimax_h3_adaln_cache.py",
-        "test/manual/minimax_h3_realtime/research/P05_REPORT.md"
+        "test/manual/minimax_h3_realtime/research/P05_REPORT.md",
+        "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh"
       ],
       "reference_sha": "3eb13eac909662f3ff9182e9340e5002c2b20b5b",
       "remaining_work": "Laser head padding generalized (topology + SGLANG_H3_LASER_HEAD_ALIGN kernel-alignment control; TP8/SP1 7-to-8 and TP1 56-to-64 covered including non-Ulysses; padding joins after RoPE, leaves before output projection, pipelined path stays eligible). Remaining: A3 W8A8 grouped producer-consumer ABI inventory; offline sidecar NPU loader audit.",
-      "changed_file_count": 6
+      "changed_file_count": 7
     },
     "P06": {
       "status": "PARTIAL_IMPLEMENTATION",
@@ -133,5 +134,19 @@
   "integrated_candidates": [],
   "P08": "DEFERRED",
   "A3_exit": "BLOCKED: baseline and accepted candidates unmeasured",
-  "A5_target": "PENDING: no target hardware evidence"
+  "A5_target": "PENDING: no target hardware evidence",
+  "phase5_acceptance_cases": [
+    {
+      "case": "P03.owner-gather.raw-parity",
+      "package": "P03",
+      "gate": "SGLANG_H3_VAE_OWNER_GATHER=1 with SGLANG_H3_VAE_RAW_DIR",
+      "requirement": "Owner-only and replicated decode produce identical decoded-video raw receipts (shape/dtype/hash of real bytes) on the owner rank; non-owner ranks write no receipt and no placeholder bytes reach hashing, postprocessing, encoding or transport."
+    },
+    {
+      "case": "P05.tp8-sp1.padding-ablation",
+      "package": "P05",
+      "gate": "H3_NUM_GPUS=8 H3_SP_SIZE=1 SGLANG_H3_LASER_SP8_PAD_HEADS=1 with SGLANG_H3_LASER_HEAD_ALIGN=8[:point]",
+      "requirement": "TP8/SP1 runs 7-to-8 head padding per the alignment binding point (packed default, redistributed/both variants); padded run matches unpadded attention outputs within the declared tolerance or exactly, with synthetic heads removed before the output projection and recorded effective_padding in comparison.json."
+    }
+  ]
 }
