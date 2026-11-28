@@ -1,0 +1,117 @@
+{
+  "schema": "h3.phase5.acceptance.v1",
+  "default_candidate": "recorded B0 baseline",
+  "tasks": [
+    "t2va",
+    "fl2va",
+    "ref2va where impacted"
+  ],
+  "workload": {
+    "width": 1344,
+    "height": 768,
+    "frames": 362,
+    "fps": 24,
+    "warm_repeats": 5
+  },
+  "lanes": [
+    {
+      "package": "P05",
+      "variables": [
+        "resident",
+        "TP memo",
+        "checkpoint-bound offline sidecar",
+        "online rebuild",
+        "pinned host tier"
+      ],
+      "cases": [
+        "cold build",
+        "warm reuse",
+        "schedule change",
+        "checkpoint change rejection",
+        "TP1/SP8",
+        "TP2/SP8",
+        "rank-local miss disagreement",
+        "cross-stream reuse"
+      ]
+    },
+    {
+      "package": "P03",
+      "variables": {
+        "tile_parallel": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "tile_batch": [
+          1,
+          2,
+          4,
+          8
+        ],
+        "output": [
+          "materialized",
+          "streaming"
+        ]
+      },
+      "cases": [
+        "partial final group",
+        "non-divisible canvas",
+        "cancellation during audio",
+        "encoder failure and retry",
+        "AV overlap separately"
+      ]
+    },
+    {
+      "package": "P09",
+      "variables": [
+        "native FA",
+        "Laser BF16",
+        "rf_v2 BF16",
+        "rf_v3 BF16",
+        "MIX only after installed API/SKU admission"
+      ]
+    },
+    {
+      "package": "P04",
+      "variables": [
+        "resident",
+        "component offload sync",
+        "component prefetch async",
+        "layerwise prefetch1",
+        "layerwise prefetch2",
+        "layerwise prefetch4"
+      ]
+    },
+    {
+      "package": "P06",
+      "variables": [
+        "unchunked",
+        "2 chunks",
+        "3 chunks",
+        "raw stitch"
+      ],
+      "classification": "approximate continuation"
+    }
+  ],
+  "gates": [
+    "same verified checkpoint/schedule/prompt/seed/topology/encoding",
+    "all-rank exact NFE and precision receipts",
+    "actual PCM and complete MP4 metadata",
+    "paired quality acceptance",
+    "terminal completion across active streams",
+    "per-rank peak HBM and host pinned/PSS",
+    "retain failures and slow repeats",
+    "profiling/diagnostic exclusion"
+  ],
+  "integration": {
+    "auto_merge": false,
+    "interactions": [
+      "P05 cache with P04 offload",
+      "P03 TileParallel with audio owner",
+      "P03 staging with P05 memo memory",
+      "P09 optional dependencies with native lanes"
+    ]
+  },
+  "A5": "separate later target validation"
+}
