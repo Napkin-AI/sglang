@@ -4,31 +4,32 @@
   "packages": {
     "P03": {
       "package": "P03",
-      "status": "PARTIAL_IMPLEMENTATION",
+      "status": "CODE_COMPLETE / DEVICE_VALIDATION_PENDING",
       "branch": "feat/minimax-h3-p03-output-overlap",
-      "sha": "e019ffb5ca9e1f7bc04cdc96705fcd039e7b5bf2",
+      "sha": "40aaa5bc6eb5905aeadc2fb86a3dd71356f7804a",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
       "remaining": [
-        "activation-aware auto batching",
-        "output ownership/gather audit",
-        "direct encoder overlap",
-        "A3 timeline and quality acceptance"
+        "A3 activation-memory measurements before auto batching",
+        "A3 timeline and quality acceptance for owner-gather mode"
       ],
-      "admission": "BLOCKED: no matched device and quality evidence",
+      "admission": "OPT-IN: SGLANG_H3_VAE_OWNER_GATHER=1; replicated decode remains default until A3 validation",
       "runtime_integrated": false,
       "changed_files": [
         "python/sglang/multimodal_gen/runtime/distributed/parallel_state.py",
         "python/sglang/multimodal_gen/runtime/entrypoints/npu_frame_transfer.py",
         "python/sglang/multimodal_gen/runtime/entrypoints/utils.py",
         "python/sglang/multimodal_gen/runtime/models/vaes/minimax_h3.py",
+        "python/sglang/multimodal_gen/runtime/models/vaes/minimax_h3_video_vae/batching.py",
+        "python/sglang/multimodal_gen/runtime/models/vaes/minimax_h3_video_vae/klvae.py",
         "python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/decoding.py",
         "test/manual/minimax_h3_realtime/research/P03_REPORT.md",
         "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh"
       ],
       "reference_sha": "95b99919e8eb61ad3aacf315a9abde392aa22561",
-      "remaining_work": "Decoder temporal blend/finish and replicated stage output validation currently require reconstructed tensors on all decode ranks. Root-only gather needs corresponding non-owner return and validation semantics."
+      "remaining_work": "Owner-only tile gather is a group-wide opt-in (SGLANG_H3_VAE_OWNER_GATHER=1, replicated decode stays default): identical collectives on every decode-group rank, non-owners skip blending/callbacks/assembly and receive full-geometry placeholders that never reach finishing, postprocessing, hashing, encoding or transport. Remaining: A3 activation-memory measurements before auto batching; owner-gather timeline/quality acceptance.",
+      "changed_file_count": 9
     },
     "P04": {
       "status": "PARTIAL_IMPLEMENTATION",
@@ -49,16 +50,19 @@
         "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh"
       ],
       "reference_sha": "36d129a1879576bde321789e87a92ea92b6ebcdd",
-      "remaining_work": "GLM external-AR handoff state cannot carry H3 packed AV denoise state. Component placement requires an H3 handoff adapter for native Req/state and group ownership."
+      "remaining_work": "GLM external-AR handoff state cannot carry H3 packed AV denoise state. Component placement requires an H3 handoff adapter for native Req/state and group ownership.",
+      "changed_file_count": 6
     },
     "P05": {
       "status": "PARTIAL_IMPLEMENTATION",
       "branch": "feat/minimax-h3-p05-adaln",
-      "sha": "b7c5cca18630dba274258e76700a318fbe693cf9",
+      "sha": "f0b7b9b62151f264743d0abf4f65a96bce65e694",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
-      "remaining": "sidecar/online NPU port, fused W8A8 producer, concurrent ownership, all-rank device acceptance",
+      "remaining": [
+        "A3 W8A8 grouped producer-consumer ABI inventory (TP8/SP1 alignment handled via SGLANG_H3_LASER_HEAD_ALIGN)"
+      ],
       "admission": "BLOCKED: no matched device and quality evidence",
       "runtime_integrated": false,
       "changed_files": [
@@ -70,7 +74,8 @@
         "test/manual/minimax_h3_realtime/research/P05_REPORT.md"
       ],
       "reference_sha": "3eb13eac909662f3ff9182e9340e5002c2b20b5b",
-      "remaining_work": "H3 dense W8A8 has no grouped-MoE group_list/group_list_type producer-consumer adapter. TP8/SP1 head-count alignment requirement is absent from inspected Laser wrapper. Immutable sidecar startup omits original projection modules and rejects source updates."
+      "remaining_work": "Laser head padding generalized (topology + SGLANG_H3_LASER_HEAD_ALIGN kernel-alignment control; TP8/SP1 7-to-8 and TP1 56-to-64 covered including non-Ulysses; padding joins after RoPE, leaves before output projection, pipelined path stays eligible). Remaining: A3 W8A8 grouped producer-consumer ABI inventory; offline sidecar NPU loader audit.",
+      "changed_file_count": 6
     },
     "P06": {
       "status": "PARTIAL_IMPLEMENTATION",
@@ -87,7 +92,8 @@
         "test/manual/minimax_h3_realtime/research/h3_chunks.py"
       ],
       "reference_sha": "3608b0d3442787dfa19efb34295572e952d6a754",
-      "remaining_work": "Realtime adapters cover other models. H3 lacks a continuation/session adapter and boundary-frame/latent-tail request contract. Existing client RGB continuation still uses completed video jobs."
+      "remaining_work": "Realtime adapters cover other models. H3 lacks a continuation/session adapter and boundary-frame/latent-tail request contract. Existing client RGB continuation still uses completed video jobs.",
+      "changed_file_count": 3
     },
     "P07": {
       "status": "BLOCKED",
@@ -120,7 +126,8 @@
         "test/manual/minimax_h3_realtime/research/P09_REPORT.md"
       ],
       "reference_sha": "44a9c167de370f66bf6a1efb527abe6b8d12304e",
-      "remaining_work": "Further provider-specific changes require installed exported signatures and SKU inventory, as requested."
+      "remaining_work": "Further provider-specific changes require installed exported signatures and SKU inventory, as requested.",
+      "changed_file_count": 3
     }
   },
   "integrated_candidates": [],
