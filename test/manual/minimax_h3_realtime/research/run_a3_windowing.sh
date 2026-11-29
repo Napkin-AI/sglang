@@ -26,15 +26,29 @@ if [[ ${1:-} != --inside ]]; then
         H3_QUANT_CASE H3_QUANT_REFERENCE H3_QUANT_ALLOWLIST H3_QUANT_CAPTURE H3_QUANT_REPLAY \
         H3_SERVE_ONLY H3_BIND_HOST H3_LASER_CROP_BEFORE_CAST H3_WINDOW_PARITY H3_GLOBAL_STEPS H3_PROMPT H3_SEED H3_REPEATS H3_PROFILE H3_PIN_CPU_MEMORY H3_NUM_GPUS H3_STARTUP_TIMEOUT H3_REQUEST_TIMEOUT \
         SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP SGLANG_H3_WINDOW_COUNT ASCEND_RT_VISIBLE_DEVICES; do
-        [[ ! -v "$key" ]] || env_args+=(-e "$key")
+        [[ ! -v "$key" ]] || env_args+=("$key=${!key}")
     done
-    env_args+=(-e "SGLANG_H3_NPU_SWIGLU_QUANT=${SGLANG_H3_NPU_SWIGLU_QUANT:-0}")
-    exec docker exec "${env_args[@]}" "$container" bash "$checkout/$script" --inside "$checkout" "$@"
+    env_args+=("SGLANG_H3_NPU_SWIGLU_QUANT=${SGLANG_H3_NPU_SWIGLU_QUANT:-0}")
+    # docker exec inherits container defaults even when the host omits a control.
+    exec docker exec "$container" bash -c '
+        set -euo pipefail
+        for key in ${!H3_@} ${!SGLANG_H3_@} ${!SGLANG_CACHE_DIT_@} ${!SGLANG_LORA@}; do
+            unset "$key"
+        done
+        unset SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS SGLANG_DIFFUSION_SYNC_STAGE_PROFILING
+        unset SGLANG_DIFFUSION_TORCH_PROFILER_DIR
+        unset SGLANG_PROFILE_RECORD_SHAPES ASCEND_RT_VISIBLE_DEVICES
+        exec env "$@"
+    ' phase7-env "${env_args[@]}" bash "$checkout/$script" --inside "$checkout" "$@"
 fi
 shift
 cd "$1"
 shift
 actual_source=$(git rev-parse HEAD)
+git diff --quiet HEAD || { echo "Research cases require a clean tracked source checkout." >&2; exit 2; }
+if [[ -n $(git ls-files --others --exclude-standard) ]]; then
+    echo "Research cases require a source checkout without untracked files." >&2; exit 2
+fi
 if [[ -v H3_SOURCE_SHA && "$H3_SOURCE_SHA" != "$actual_source" ]]; then
     echo "Execution checkout SHA differs from H3_SOURCE_SHA." >&2; exit 2
 fi
@@ -180,6 +194,11 @@ if [[ "$attention" == ascend_sparse_attn && ! -v H3_ATTENTION_CONFIG ]]; then
     exit 2
 fi
 output="${2:-/home/swx1199799/h3-a3}-$case_id-$(TZ=Europe/Moscow date +%H%M%S-%Y%m%d)"
+source_root=$(git rev-parse --show-toplevel)
+output=$(realpath -m "$output")
+if [[ "$output" == "$source_root" || "$output" == "$source_root/"* ]]; then
+    echo "Research artifacts must be outside the source checkout." >&2; exit 2
+fi
 
 port=${H3_PORT:-30088}
 if [[ "$family" == native50 ]]; then
@@ -250,7 +269,7 @@ case ${SGLANG_H3_WINDOW_WORKSPACE:-0} in
     0) ;;
     1)
         if [[ ${SGLANG_H3_WINDOW_MODE:-} != local && ${SGLANG_H3_WINDOW_MODE:-} != global-local ]]; then
-            echo "Window workspace requires two-window W1–W4 execution." >&2; exit 2
+            echo "Window workspace requires local W1–W4 execution." >&2; exit 2
         fi
         ;;
     *) echo "SGLANG_H3_WINDOW_WORKSPACE must be 0 or 1." >&2; exit 2 ;;
