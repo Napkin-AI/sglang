@@ -164,7 +164,7 @@ def prepare_windows(
         windows.append(
             Window(
                 video,
-                audio.to(device),
+                audio.to(device).contiguous(),
                 branch,
                 timesteps,
                 context.to(device) if context is not None else None,

@@ -808,6 +808,8 @@ def test_three_window_workspace_matches_nested_reference(offset, dtype):
     reference = prepare_windows(*args, **kwargs)
     candidate = prepare_windows(*args, **kwargs, reuse_workspace=True)
     assert candidate.ranges == reference.ranges
+    for window in candidate.windows:
+        assert window.audio.flatten().data_ptr() == window.audio.data_ptr()
     if offset:
         assert len({stop - start for start, stop, _, _ in candidate.ranges}) > 1
     generator = torch.Generator().manual_seed(71)
