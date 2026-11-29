@@ -1,9 +1,11 @@
-# Phase 6 — Stages 1–4
+# Phase 6 — frozen
 
 CODE_COMPLETE / DEVICE_VALIDATION_PENDING for compatible Stage 1 combinations and Stage 2–4 patches. New tile geometry and fused residual/norm are quality-pending. Provider-specific ports remain blocked. The intermittent stall remains unexplained.
 Branch: `feat/minimax-h3-final-integration`.
 Base: `a1044672c6607ca80b6e270cc758aa7e8f9a56f9` (verified local P10).
-Scope: `01_INTEGRATION.md` through `04_ASCEND_PORTS.md`; Stages 5–6 have not been implemented here.
+Implemented scope: `01_INTEGRATION.md` through `04_ASCEND_PORTS.md`; the original Stage 5–6 handoffs are superseded by the reduced-scope freeze.
+
+Final reduced-scope freeze supersedes the remaining Stage 5/6 instructions. Implementation is pinned at `5f484391f20cc47061f3a4766c847a8bda166691`; final handoff changes are documentation only. No additional implementation followed the user's explicit stop instruction. Keep this integration branch as the device-campaign source; do not merge into main, P10 or historical P/R branches. See [FINAL_DEVICE_HANDOFF.md](FINAL_DEVICE_HANDOFF.md) for the prioritized commands, retained Q2/FastH3 restrictions and required evidence. Final static checks passed across all 27 changed Python files and three launcher heredocs; no tests or workloads ran.
 
 | Commit | Changes | Provenance |
 |---|---|---|
@@ -30,4 +32,4 @@ No Phase 3/5/5.1 server source, `launch.txt` or `source.diff` was recovered: the
 
 Validation: Python AST inspection, scoped Ruff lint/format checks, launcher `bash -n`, embedded Python AST inspection and Git whitespace review. No project code, tests, servers, downloads, benchmarks or profiling were run. No new correctness, media-quality or acceleration claim.
 
-Recipes and future acceptance: [Stage 1](test/manual/minimax_h3_realtime/research/PHASE6_INTEGRATION.md), [Stage 2](test/manual/minimax_h3_realtime/research/PHASE6_RUNTIME_FIXES.md), [Stage 3](test/manual/minimax_h3_realtime/research/PHASE6_VAE_OUTPUT.md), [Stage 4 ports, blockers and recipes](test/manual/minimax_h3_realtime/research/PHASE6_ASCEND_PORTS.md). Larger tiles require an admitted `SGLANG_H3_VAE_TILE_MIN_FREE_BYTES`; fused norm requires the explicit flag and numerical quality gate. Target installed provider/ABI inventory and Phase 5.1 ERR00100 probes remain unavailable, so MindIE indexed modulation, sparse/MIX fixes and a dense fused W8A8 producer remain IMPLEMENTATION_BLOCKED. No stall root cause or latency gain is established. Resolve the published tip with `git rev-parse HEAD`; the launcher records the source SHA and tracked diff. Next stage, when requested: `05_MODELS.md`.
+Authoritative final commands and restrictions: [FINAL_DEVICE_HANDOFF.md](FINAL_DEVICE_HANDOFF.md). Earlier stage reports preserve implementation provenance. Larger tiles require an admitted memory threshold; fused norm requires the explicit flag and numerical quality gate. Target provider/ABI inventory and Phase 5.1 probes remain unavailable. No stall root cause or latency gain is established. Stop here: no further coding stage or hardware campaign is authorized in this session.
