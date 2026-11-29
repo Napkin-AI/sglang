@@ -10,6 +10,7 @@ import torch.distributed as dist
 from torch.distributed.tensor.experimental._attention import _cp_options
 
 from sglang.kernels.ops.diffusion import pack_qkv_destination_major, usp_merge_heads
+from sglang.multimodal_gen import envs
 from sglang.multimodal_gen.runtime.distributed.device_communicators import (
     flashinfer_ulysses,
 )
@@ -459,6 +460,15 @@ def _usp_input_all_to_all_packed_qkv(
                 q.device,
             ),
         )
+    elif q.device.type == "npu" and envs.SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS > 1:
+        # Bit-exact to the strided-copy loop it replaces (same destination
+        # bytes, one materialization instead of three partial writes).
+        packed = (
+            torch.cat((q, k, v), dim=-1)
+            .view(s_local, world_size, h_local, 3 * head_size)
+            .permute(1, 0, 2, 3)
+            .contiguous()
+        )
     else:
         packed = torch.empty(
             (world_size, s_local, h_local, 3 * head_size),
@@ -496,6 +506,45 @@ def ulysses_head_group_pipelined_attention(
     world_size = get_ulysses_parallel_world_size()
     rows, heads, head_size = q.shape
     group_heads = heads // (world_size * groups)
+    device, dtype = q.device, q.dtype
+    if device.type == "npu":
+        # HCCL has no copy-engine relayout here: build the packed source with
+        # the bit-exact cat/view/permute/contiguous pack and pipeline plain
+        # all_to_all_single exchanges per head group. Group g's output
+        # exchange is queued while group g + 1 attends, so no extra wait is
+        # inserted on the attended path.
+        packed = (
+            torch.cat((q, k, v), dim=-1)
+            .view(rows, world_size, groups, group_heads, 3 * head_size)
+            .permute(2, 1, 0, 3, 4)
+            .contiguous()
+        )
+        received = torch.empty_like(packed)
+        exchanges = [
+            dist.all_to_all_single(received[g], packed[g], group=group, async_op=True)
+            for g in range(groups)
+        ]
+        out = torch.empty(
+            (groups, world_size, rows, group_heads, head_size),
+            dtype=dtype,
+            device=device,
+        )
+        for g in range(groups):
+            exchanges[g].wait()
+            group_qkv = received[g].view(world_size * rows, group_heads, 3 * head_size)
+            group_out = attend(*group_qkv.split(head_size, dim=-1))
+            exchanges.append(
+                dist.all_to_all_single(
+                    out[g],
+                    group_out.view(world_size, rows, group_heads, head_size),
+                    group=group,
+                    async_op=True,
+                )
+            )
+        for exchange in exchanges[groups:]:
+            exchange.wait()
+        # [group, rank, row, head, dim] -> [row, rank, group, head, dim]
+        return out.permute(2, 1, 0, 3, 4).contiguous().view(rows, heads, head_size)
     # pack block w * groups + g holds rank w's heads of group g
     packed = pack_qkv_destination_major(
         q,

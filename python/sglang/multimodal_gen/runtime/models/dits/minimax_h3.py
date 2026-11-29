@@ -7,18 +7,18 @@ contract accepts packed inference keyword arguments and returns packed logits.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import math
 import os
+import threading
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import nullcontext
+from contextvars import ContextVar
 from typing import Any
 
 import torch
-from torch import nn
-from torch.distributed.tensor import DTensor
-
 from sglang.kernels.ops.activation.activation import (
     silu_and_mul_with_activation_rounding,
     silu_and_mul_with_activation_rounding_,
@@ -131,12 +131,10 @@ from sglang.multimodal_gen.runtime.models.dits.base import BaseDiT
 from sglang.multimodal_gen.runtime.models.dits.minimax_h3_adaln_cache import (
     MINIMAX_H3_ADALN_MAX_PLAN_WIDTH,
     MiniMaxH3AdalnCache,
+    native_adaln_weight_files,
 )
 from sglang.multimodal_gen.runtime.models.dits.minimax_h3_adaln_cache import (
     _plan_key as _adaln_plan_key,
-)
-from sglang.multimodal_gen.runtime.models.dits.minimax_h3_adaln_cache import (
-    native_adaln_weight_files,
 )
 from sglang.multimodal_gen.runtime.models.dits.minimax_h3_vdn_attention import (
     MiniMaxH3VDNHybridAttention,
@@ -151,6 +149,8 @@ from sglang.srt.model_executor.runner_backend_utils.breakable_cuda_graph import 
     eager_on_graph,
     is_in_breakable_cuda_graph,
 )
+from torch import nn
+from torch.distributed.tensor import DTensor
 
 logger = init_logger(__name__)
 
@@ -949,6 +949,10 @@ def _minimax_h3_group_attend(
 # aiter's varlen kernel gives a head group the same bytes as those heads inside
 # the full call (checked at H3's shapes on MI355X)
 _COLLECTIVE_PIPELINED_ATTENTION_BACKENDS = (AttentionBackendEnum.AITER,)
+# Minimum global sequence length for NPU LaserAttention 2-group collective
+# pipelining (below this threshold the extra attention launch outweighs
+# overlap). Candidate threshold from #53105, to be confirmed per topology.
+_NPU_LASER_PIPELINE_MIN_SEQ_LEN = 8192
 # packed kernels that return the softmax LSE the ring merge needs
 _RING_ATTENTION_BACKENDS = (AttentionBackendEnum.FA, AttentionBackendEnum.AITER)
 
@@ -975,14 +979,24 @@ def _minimax_h3_collective_pipelined_attention(
     if groups < 0:
         groups = 2
     world_size, _ = get_ulysses_ctx()
+    is_npu_laser = (
+        current_platform.is_npu()
+        and envs.SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS > 1
+        and attention._attention_backend_enum is AttentionBackendEnum.LASER_ATTN
+        and q.shape[0] * world_size >= _NPU_LASER_PIPELINE_MIN_SEQ_LEN
+        and not is_in_breakable_cuda_graph()
+    )
     if (
         envs.SGLANG_DIFFUSION_FLASHINFER_ULYSSES
         or groups in (0, 1)
-        or attention._attention_backend_enum
-        not in _COLLECTIVE_PIPELINED_ATTENTION_BACKENDS
+        or (
+            attention._attention_backend_enum
+            not in _COLLECTIVE_PIPELINED_ATTENTION_BACKENDS
+            and not is_npu_laser
+        )
         or q.shape[1] % (world_size * groups)
         or torch.compiler.is_compiling()
-        or torch.cuda.is_current_stream_capturing()
+        or (not current_platform.is_npu() and torch.cuda.is_current_stream_capturing())
     ):
         return None
     impl = attention._attention_impl
@@ -1082,13 +1096,85 @@ def _minimax_h3_qknorm_rope_pipelined_attention(
     )
 
 
+def _minimax_h3_laser_head_align() -> int:
+    """Head-count alignment the installed Laser kernel requires, if any.
+
+    The wrapper contract (supported head *widths*, BNSD ``head_num``
+    passthrough) imposes no head-count constraint; a vector-core alignment
+    requirement lives in the compiled operator and is only knowable from the
+    installed A3 kernel inventory (Phase 5). The value may carry an
+    application point: ``8`` or ``8:packed`` binds on the padded *packed*
+    head count (pre-redistribution, what this rank pads); ``8:redistributed``
+    binds on each Ulysses shard's post-exchange head count
+    (``padded / ulysses``); ``8:both`` enforces the stricter conjunction.
+    Default (no suffix) is ``packed``, which reproduces the published
+    topology matrix -- TP2/SP8 32, TP4/SP4 16, TP8/SP2 and TP8/SP1 8.
+    """
+    value = os.getenv("SGLANG_H3_LASER_HEAD_ALIGN")
+    if not value:
+        return 1
+    fields = value.split(":")
+    try:
+        align = int(fields[0])
+    except ValueError:
+        return 1
+    return align if align > 1 else 1
+
+
+def _minimax_h3_laser_head_align_point() -> str:
+    """Where the alignment requirement binds: ``packed`` (default),
+    ``redistributed`` or ``both``."""
+    value = os.getenv("SGLANG_H3_LASER_HEAD_ALIGN")
+    point = value.split(":")[1] if value and ":" in value else "packed"
+    return point if point in ("packed", "redistributed", "both") else "packed"
+
+
+def _minimax_h3_laser_head_padding(
+    local_heads: int, tp_size: int, ulysses_size: int, ring_size: int
+) -> int:
+    """Synthetic Laser heads this topology must add, derived from the joint
+    divisibility requirement: Ulysses needs equal head shards (local heads
+    divisible by the Ulysses size), and a configured kernel head alignment
+    must hold at its binding point -- on the padded packed head count, on
+    each post-redistribution shard (``padded / ulysses``), or on both. One
+    minimal pad satisfies all active constraints, so the requirement is the
+    LCM of the constraint moduli, never a maximum of independent pads. Zero
+    means run unpadded; checkpoint weight shapes never change.
+    """
+    if (
+        tp_size not in (1, 2, 4, 8)
+        or local_heads * tp_size != 56
+        or ring_size != 1
+        or os.getenv("SGLANG_H3_LASER_SP8_PAD_HEADS", "0") != "1"
+        or not current_platform.is_npu()
+    ):
+        return 0
+    moduli = []
+    if ulysses_size > 1:
+        moduli.append(ulysses_size)
+    align = _minimax_h3_laser_head_align()
+    if align > 1:
+        point = _minimax_h3_laser_head_align_point()
+        if point in ("packed", "both"):
+            moduli.append(align)
+        if point in ("redistributed", "both"):
+            # post-exchange shard count must align: padded/ulysses % align
+            # == 0 exactly when padded % (ulysses * align) == 0.
+            moduli.append(ulysses_size * align)
+    joint = 1
+    for modulus in moduli:
+        joint = joint * modulus // math.gcd(joint, modulus)
+    if joint <= 1 or local_heads % joint == 0:
+        return 0
+    return (-local_heads) % joint
+
+
 def _minimax_h3_laser_sp8_padding(
     local_heads: int, tp_size: int, ulysses_size: int, ring_size: int
 ) -> bool:
     return (
-        (local_heads, tp_size, ulysses_size, ring_size) == (28, 2, 8, 1)
-        and os.getenv("SGLANG_H3_LASER_SP8_PAD_HEADS") == "1"
-        and current_platform.is_npu()
+        _minimax_h3_laser_head_padding(local_heads, tp_size, ulysses_size, ring_size)
+        > 0
     )
 
 
@@ -1116,19 +1202,24 @@ def _minimax_h3_attention_core_impl(
     _minimax_h3_bind_attention_backend(attention, q.dtype)
 
     local_heads = q.shape[1]
-    pad_heads = (
-        ulysses_active
-        and not ring_active
+    head_padding = 0
+    if (
+        not ring_active
         and attention._attention_backend_enum is AttentionBackendEnum.LASER_ATTN
-        and _minimax_h3_laser_sp8_padding(
+    ):
+        head_padding = _minimax_h3_laser_head_padding(
             local_heads, attention.tp_size, get_ulysses_ctx()[0], 1
         )
-    )
+    pad_heads = head_padding > 0
     if pad_heads:
-        # Equal head shards keep the existing Ulysses collectives usable.
-        q, k, v = (nn.functional.pad(tensor, (0, 0, 0, 4)) for tensor in (q, k, v))
+        # Synthetic heads join after projection and RoPE and leave before the
+        # output projection; scaling, ordering and collective semantics are
+        # unchanged, and the pipelined path below stays eligible.
+        q, k, v = (
+            nn.functional.pad(tensor, (0, 0, 0, head_padding)) for tensor in (q, k, v)
+        )
 
-    if ulysses_active and not ring_active and gate_compress is None and not pad_heads:
+    if ulysses_active and not ring_active and gate_compress is None:
         pipeline_kwargs = dict(
             cu_seqlens=cu_seqlens,
             cu_seqlens_host=cu_seqlens_host,
@@ -1149,7 +1240,7 @@ def _minimax_h3_attention_core_impl(
                 attention, q, k, v, **pipeline_kwargs
             )
         if out is not None:
-            return out
+            return out[:, :local_heads].contiguous() if pad_heads else out
 
     if ulysses_active:
         q, k, v = _usp_input_all_to_all_packed_qkv(q, k, v)
@@ -2466,7 +2557,9 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
     def install_hyperflow(self, config) -> None:
         """Copy the unadapted time MLP before the startup LoRA is applied."""
         if self.time_embedder is None or self.adaln_cache is not None:
-            raise ValueError("HyperFlow requires the full H3 time MLP without AdaLN cache")
+            raise ValueError(
+                "HyperFlow requires the full H3 time MLP without AdaLN cache"
+            )
         endpoint = MiniMaxH3TimeEmbedder(self.arch, prefix="endpoint_time_embedder")
         device = current_platform.get_local_torch_device()
         endpoint.to(device=device)
@@ -2498,7 +2591,9 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                 "HyperFlow must be loaded at startup from a local --lora-path file"
             )
         if hyperflow is not None:
-            from sglang.multimodal_gen.runtime.layers.lora.linear import BaseLayerWithLoRA
+            from sglang.multimodal_gen.runtime.layers.lora.linear import (
+                BaseLayerWithLoRA,
+            )
 
             mapping = get_param_names_mapping(self.param_names_mapping)
             expected = {
@@ -2589,6 +2684,98 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         """
         cache = self.adaln_cache
         if cache is None:
+            context = self.__dict__.setdefault(
+                "_adaln_request_context", ContextVar("h3_adaln_request", default=None)
+            )
+            context.set(None)
+            if (
+                os.getenv("SGLANG_H3_NPU_ADALN_MEMO") == "1"
+                and self.video_patch_proj.weight.device.type == "npu"
+                and self.arch.adaln_curve_grid is None
+                and self.time_embedder is not None
+                and getattr(self, "hyperflow", None) is None
+                and not self.training
+            ):
+                lock = self.__dict__.setdefault("_adaln_memo_lock", threading.RLock())
+                with lock, torch.no_grad():
+                    schedule = tuple(_adaln_plan_key(t) for t in step_timesteps)
+                    tensors = [
+                        tensor
+                        for block in self.blocks
+                        if block.adaln_proj is not None
+                        for tensor in block.adaln_proj.parameters()
+                    ]
+                    tensors.extend(self.time_embedder.parameters())
+                    revision = (
+                        conditioning_weights_epoch(),
+                        tuple(
+                            (
+                                t.data_ptr(),
+                                None if t.is_inference() else t._version,
+                                t.dtype,
+                                t.device,
+                            )
+                            for t in tensors
+                        ),
+                    )
+                    identity = (schedule, revision, get_tp_world_size())
+                    previous = self.__dict__.get("_adaln_prepared_schedule")
+                    hit = previous is not None and previous[0] == identity
+                    if get_tp_world_size() > 1:
+                        fingerprint = int.from_bytes(
+                            hashlib.sha256(repr(schedule).encode()).digest()[:7], "big"
+                        )
+                        token = torch.tensor(
+                            [fingerprint, int(hit)],
+                            dtype=torch.int64,
+                            device=self.video_patch_proj.weight.device,
+                        )
+                        votes = tensor_model_parallel_all_gather(token).reshape(-1, 2)
+                        hit = bool(torch.all(votes[:, 1] == 1))
+                        if not bool(torch.all(votes[:, 0] == fingerprint)):
+                            raise RuntimeError(
+                                "AdaLN TP ranks prepared different complete schedules"
+                            )
+                    if hit:
+                        context.set(previous[1])
+                        return None
+                    self.__dict__.pop("_adaln_prepared_schedule", None)
+                    self.__dict__.pop("_adaln_memo", None)
+                    self._adaln_preparing = True
+                    plans = {}
+                    used_bytes = 0
+                    try:
+                        for timesteps in step_timesteps:
+                            key = _adaln_plan_key(timesteps)
+                            if key in plans:
+                                continue
+                            device = self.video_patch_proj.weight.device
+                            inputs = nn.functional.silu(
+                                self.time_embedder(timesteps.to(device))
+                            ).to(_BF16_DTYPE)
+                            outputs = self._adaln_memo_params_locked(inputs, key)
+                            if outputs is None:
+                                plans.clear()
+                                break
+                            used_bytes += sum(
+                                t.numel() * t.element_size()
+                                for block in outputs
+                                for t in block
+                            )
+                            if used_bytes > 256 * 1024**2:
+                                plans.clear()
+                                break
+                            plans[key] = outputs
+                        if plans:
+                            ready = torch.get_device_module(device).Event()
+                            ready.record(
+                                torch.get_device_module(device).current_stream(device)
+                            )
+                            prepared = (conditioning_weights_epoch(), plans, ready)
+                            self._adaln_prepared_schedule = (identity, prepared)
+                            context.set(prepared)
+                    finally:
+                        self._adaln_preparing = False
             return None
         # Keying costs one D2H sync per plan; compute the keys once and share
         # them between build and resolve.
@@ -2605,6 +2792,11 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
 
             cache.build(step_timesteps, embed=embed, keys=keys)
         return cache.resolve_slots(step_timesteps, keys=keys)
+
+    def finish_adaln_request(self):
+        context = self.__dict__.get("_adaln_request_context")
+        if context is not None:
+            context.set(None)
 
     def validate_lora_layers(self, layer_names: list[str]) -> None:
         if self._adaln_precomputed:
@@ -2664,7 +2856,29 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         cache.weight_files = native_adaln_weight_files(weights_path)
         cache.invalidate()
 
-    def _adaln_memo_params(
+    def _adaln_memo_params(self, adaln_input, timestep_bits):
+        if torch.compiler.is_compiling():
+            return None
+        context = self.__dict__.get("_adaln_request_context")
+        prepared = context.get() if context is not None else None
+        if prepared is not None and prepared[0] == conditioning_weights_epoch():
+            outputs = prepared[1].get(timestep_bits)
+            if outputs is not None:
+                stream = torch.get_device_module(adaln_input.device).current_stream(
+                    adaln_input.device
+                )
+                stream.wait_event(prepared[2])
+                for block in outputs:
+                    for tensor in block:
+                        tensor.record_stream(stream)
+                return outputs
+        if get_tp_world_size() > 1:
+            return None
+        lock = self.__dict__.setdefault("_adaln_memo_lock", threading.RLock())
+        with lock:
+            return self._adaln_memo_params_locked(adaln_input, timestep_bits)
+
+    def _adaln_memo_params_locked(
         self, adaln_input: torch.Tensor, timestep_bits: tuple[int, ...] | None
     ) -> tuple[tuple[torch.Tensor, ...], ...] | None:
         """Per-block AdaLN parameters memoized by the step's exact timesteps.
@@ -2686,16 +2900,29 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         is_npu = adaln_input.device.type == "npu"
         if (
             timestep_bits is None
+            or getattr(self, "hyperflow", None) is not None
             or self.adaln_cache is not None
-            or get_tp_world_size() > 1
+            or (
+                get_tp_world_size() > 1
+                and (not is_npu or os.getenv("SGLANG_H3_NPU_ADALN_MEMO") != "1")
+            )
+            or torch.is_grad_enabled()
             or torch.compiler.is_compiling()
             or adaln_input.device.type not in ("cuda", "npu")
-            or (is_npu and os.getenv("SGLANG_H3_NPU_ADALN_MEMO") == "0")
+            or (is_npu and os.getenv("SGLANG_H3_NPU_ADALN_MEMO") != "1")
             or envs.SGLANG_CACHE_DIT_ENABLED
             or hasattr(self, "_sglang_cache_dit_adapter")
             or is_layerwise_offloaded_module(self)
             or not all(type(block) is MiniMaxH3DiTBlock for block in self.blocks)
             or any(block.adaln_proj is None for block in self.blocks)
+            or (
+                is_npu
+                and any(
+                    type(block.adaln_proj.linear.quant_method)
+                    is not UnquantizedLinearMethod
+                    for block in self.blocks
+                )
+            )
         ):
             return None
         # Query the owning backend; CUDA's capture query is a stub on NPU builds.
@@ -2712,8 +2939,13 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                 raise
             # An unavailable NPU capture query cannot establish eager safety.
             return None
-        weights = [block.adaln_proj.linear.weight for block in self.blocks]
+        weights = [
+            tensor for block in self.blocks for tensor in block.adaln_proj.parameters()
+        ]
+        if self.time_embedder is not None:
+            weights.extend(self.time_embedder.parameters())
         version = (
+            "gathered-v1",
             conditioning_weights_epoch(),
             # inference tensors track no version counter
             *(
@@ -2731,24 +2963,95 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
             tuple(adaln_input.shape),
             adaln_input.dtype,
             adaln_input.device,
+            tuple(adaln_input.stride()),
+            get_tp_world_size(),
+            tuple(block.adaln_proj.linear.tp_rank for block in self.blocks),
         )
-        outputs = entries.pop(key, None)
-        profile_scope = nullcontext()
-        if is_npu and torch.autograd.profiler._is_profiler_enabled:
-            event = "h3_adaln_memo_miss" if outputs is None else "h3_adaln_memo_hit"
-            profile_scope = torch.profiler.record_function(event)
-        with profile_scope:
-            if outputs is None:
-                outputs = [
-                    block.adaln_proj.project_local(adaln_input) for block in self.blocks
-                ]
-                while len(entries) >= max_entries:
-                    entries.pop(next(iter(entries)))
-            entries[key] = outputs
-            return tuple(
-                block.adaln_proj.split_output(output)
-                for block, output in zip(self.blocks, outputs)
+        cached = entries.pop(key, None)
+        if getattr(self, "_adaln_preparing", False):
+            cached = None
+        if get_tp_world_size() > 1 and not getattr(self, "_adaln_preparing", False):
+            identity = (
+                timestep_bits,
+                tuple(adaln_input.shape),
+                str(adaln_input.dtype),
+                conditioning_weights_epoch(),
+                get_tp_world_size(),
             )
+            fingerprint = int.from_bytes(
+                hashlib.sha256(repr(identity).encode()).digest()[:7], "big"
+            )
+            control = torch.tensor(
+                [fingerprint, int(cached is not None)],
+                dtype=torch.int64,
+                device=adaln_input.device,
+            )
+            votes = tensor_model_parallel_all_gather(control).reshape(-1, 2)
+            if not bool(torch.all(votes[:, 0] == fingerprint)):
+                raise RuntimeError(
+                    "AdaLN TP ranks requested different conditioning plans"
+                )
+            if not bool(torch.all(votes[:, 1] == 1)):
+                cached = None
+        stats = self.__dict__.setdefault(
+            "_adaln_memo_stats",
+            dict(hits=0, misses=0, projections=0, evictions=0, gathers=0),
+        )
+        if cached is None:
+            stats["misses"] += 1
+            outputs = tuple(
+                block.adaln_proj.project_local(adaln_input) for block in self.blocks
+            )
+            stats["projections"] += len(self.blocks)
+            if get_tp_world_size() > 1:
+                gathered = tensor_model_parallel_all_gather(torch.stack(outputs))
+                outputs = tuple(gathered.unbind(0))
+                stats["gathers"] += 1
+        else:
+            stats["hits"] += 1
+            outputs, ready = cached
+            if ready is not None:
+                stream = torch.get_device_module(adaln_input.device).current_stream(
+                    adaln_input.device
+                )
+                stream.wait_event(ready)
+                for output in outputs:
+                    output.record_stream(stream)
+        size = sum(t.numel() * t.element_size() for t in outputs)
+        budget = 256 * 1024**2
+
+        def entry_bytes(value):
+            return sum(t.numel() * t.element_size() for t in value[0])
+
+        while entries and (
+            len(entries) >= max_entries
+            or sum(entry_bytes(value) for value in entries.values()) + size > budget
+        ):
+            entries.pop(next(iter(entries)))
+            stats["evictions"] += 1
+        if size <= budget:
+            ready = None
+            if is_npu:
+                module = torch.get_device_module(adaln_input.device)
+                ready = module.Event()
+                ready.record(module.current_stream(adaln_input.device))
+            entries[key] = (outputs, ready)
+        if (
+            is_npu
+            and os.getenv("SGLANG_H3_ADALN_MEMO_STATS") == "1"
+            and (stats["hits"] + stats["misses"]) % 64 == 0
+        ):
+            logger.info(
+                "H3 AdaLN memo rank=%s tp=%s counters=%s resident_bytes=%s",
+                self.blocks[0].adaln_proj.linear.tp_rank,
+                get_tp_world_size(),
+                stats,
+                sum(entry_bytes(value) for value in entries.values()),
+            )
+        return tuple(
+            block.adaln_proj.split_output(output)
+            for block, output in zip(self.blocks, outputs)
+        )
 
     def _can_batch_block_adaln(self) -> bool:
         return (
@@ -2836,6 +3139,7 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
         quant_config: QuantizationConfig | None = None,
         adaln_cache_path: str | None = None,
         adaln_cache_model_variant: str | None = None,
+        adaln_checkpoint_digest: str | None = None,
         adaln_weight_files: list[str] | None = None,
         adaln_plan_width: int = MINIMAX_H3_ADALN_MAX_PLAN_WIDTH,
         adaln_max_plans: int = 64,
@@ -2863,6 +3167,7 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
             raise ValueError(
                 "MiniMax H3 pruned curve checkpoints cannot use a separate AdaLN cache"
             )
+        self._adaln_checkpoint_digest = adaln_checkpoint_digest
         self._adaln_precomputed = (
             adaln_cache_path is not None or adaln_weight_files is not None
         )
@@ -3176,7 +3481,11 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                 f"rope.inv_freq must stay fp32 after load, got {rope_inv_freq.dtype}."
             )
         if self.adaln_cache is not None:
-            self.adaln_cache.load(self.video_patch_proj.weight.device)
+            self.adaln_cache.load(
+                self.video_patch_proj.weight.device,
+                checkpoint_digest=self._adaln_checkpoint_digest,
+                tp_size=get_tp_world_size(),
+            )
 
     def _time_embedding(
         self, timesteps: torch.Tensor, endpoint_timesteps: torch.Tensor | None = None
@@ -3190,7 +3499,9 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
                     endpoint_timesteps is None
                     or endpoint_timesteps.shape != timesteps.shape
                 ):
-                    raise ValueError("HyperFlow requires one endpoint for every time pair")
+                    raise ValueError(
+                        "HyperFlow requires one endpoint for every time pair"
+                    )
                 endpoint = self.endpoint_time_embedder(endpoint_timesteps)
                 embedding = embedding + hyperflow.gate * (endpoint - embedding)
             elif endpoint_timesteps is not None:
