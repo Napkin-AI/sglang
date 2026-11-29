@@ -564,6 +564,7 @@ def minimax_h3_denoise_loop(
     window_forward: Callable | None = None,
     global_steps: int = 0,
     window_policy: str | None = None,
+    window_timestep_bits: Sequence[tuple[int, ...]] | None = None,
     positive: MiniMaxH3DenoiseBranch,
     initial_video_rows: torch.Tensor,
     initial_audio_rows: torch.Tensor,
@@ -674,6 +675,12 @@ def minimax_h3_denoise_loop(
     # Every step's timesteps are settled by now. Rebuilding AdaLN reads all
     # 24.2 GiB of adaln_proj whatever is missing, so fill the whole request in
     # one pass here instead of topping up step by step inside the loop.
+    if window_timestep_bits is not None and tuple(window_timestep_bits) != tuple(
+        entry.fp32_bits for entry in timestep_plan
+    ):
+        raise ValueError(
+            "H3 windows cannot reuse AdaLN slots from a different timestep plan"
+        )
     adaln_plan_slots = model.prepare_adaln_plans([entry[0] for entry in timestep_plan])
 
     # match the scheduler's device-fp32 math once, then reuse one denoised

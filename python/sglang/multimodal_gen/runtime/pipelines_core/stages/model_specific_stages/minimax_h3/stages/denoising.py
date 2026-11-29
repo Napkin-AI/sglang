@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
@@ -1039,6 +1040,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             windows = None
             window_forward = None
             window_policy = None
+            window_timestep_bits = None
             if mode is not None:
                 if mode not in ("single", "repack", "local", "global-local"):
                     raise ValueError("Invalid SGLANG_H3_WINDOW_MODE")
@@ -1070,7 +1072,12 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         "H3 windowing requires a verified 4- or 8-step schedule"
                     )
                 if mode != "single":
-                    from ..windowing import prepare_windows
+                    from ..windowing import (
+                        boundary_offsets,
+                        boundary_costs,
+                        choose_boundary,
+                        prepare_windows,
+                    )
 
                     window_policy = "L" * num_steps
                     if mode == "global-local":
@@ -1092,30 +1099,167 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             raise ValueError(
                                 "H3 window policy needs one G/L per step and at least one L"
                             )
-                    windows = prepare_windows(
-                        packed,
-                        tags,
-                        emb["hidden_states"],
-                        latent_shape=(ctx.latent_t, ctx.latent_h, ctx.latent_w),
-                        audio_t=ctx.audio_t,
-                        sigmas=ctx.sigmas,
-                        overlap=float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", "0.08")),
-                        device=device,
-                        full_window=mode == "repack",
-                    )
-                    for window in windows.windows:
-                        _precompute_refined_prompt_embeds(
-                            model,
-                            window.branch,
-                            device=device,
-                            shared_conditioning=emb,
+                    seam_policy = os.getenv("SGLANG_H3_SEAM_POLICY", "fixed")
+                    if seam_policy not in (
+                        "fixed",
+                        "shifted",
+                        "adaptive",
+                        "context",
+                        "cosine",
+                    ):
+                        raise ValueError("Invalid H3 seam policy")
+                    if seam_policy != "fixed" and mode != "global-local":
+                        raise ValueError(
+                            "H3 seam policies require global-local windowing"
                         )
-                        _precompute_rope_cache(model, window.branch, device=device)
-                    window_forward = partial(
-                        windows.predict,
-                        forward_dit,
-                        profile=current_platform.is_npu() and batch.profile,
+                    overlap = float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", "0.08"))
+                    offsets = (
+                        boundary_offsets(ctx.latent_t, overlap)
+                        if seam_policy in ("shifted", "adaptive")
+                        else (0,)
                     )
+                    plans = {}
+                    for offset in offsets:
+                        plan = prepare_windows(
+                            packed,
+                            tags,
+                            emb["hidden_states"],
+                            latent_shape=(ctx.latent_t, ctx.latent_h, ctx.latent_w),
+                            audio_t=ctx.audio_t,
+                            sigmas=ctx.sigmas,
+                            overlap=overlap,
+                            device=device,
+                            full_window=mode == "repack",
+                            offset=offset,
+                            cosine=seam_policy == "cosine",
+                            anchors=seam_policy == "context",
+                        )
+                        for window in plan.windows:
+                            bits = tuple(entry.fp32_bits for entry in window.timesteps)
+                            if window_timestep_bits is None:
+                                window_timestep_bits = bits
+                            elif bits != window_timestep_bits:
+                                raise ValueError(
+                                    "H3 windows prepared different AdaLN timestep plans"
+                                )
+                            _precompute_refined_prompt_embeds(
+                                model,
+                                window.branch,
+                                device=device,
+                                shared_conditioning=emb,
+                            )
+                            _precompute_rope_cache(model, window.branch, device=device)
+                        plans[offset] = plan
+                    windows = plans[0]
+
+                    def window_forward(model, video, audio, step, slot):
+                        offset = 0
+                        scores = None
+                        decision_ms = None
+                        reason = "fixed"
+                        if seam_policy == "shifted" and len(offsets) == 3:
+                            offset = (0, offsets[1], offsets[2], 0)[step % 4]
+                            reason = "step_schedule"
+                        elif seam_policy == "adaptive" and step and len(offsets) > 1:
+                            from sglang.multimodal_gen.runtime.distributed.parallel_state import (
+                                get_replica_group,
+                            )
+
+                            group = get_replica_group()
+                            started = time.perf_counter() if batch.profile else None
+                            costs = (
+                                boundary_costs(plans, video, audio)
+                                if group.rank_in_group == 0
+                                else torch.empty(
+                                    len(offsets),
+                                    device=video.device,
+                                    dtype=torch.float32,
+                                )
+                            )
+                            # The host needs the selected plan before launching either window.
+                            scores = group.broadcast(costs, src=0).tolist()
+                            offset = choose_boundary(offsets, scores)
+                            if started is not None:
+                                decision_ms = (time.perf_counter() - started) * 1000
+                            reason = (
+                                "previous_state"
+                                if all(math.isfinite(score) for score in scores)
+                                else "nonfinite_center_fallback"
+                            )
+                        elif seam_policy == "adaptive":
+                            reason = "initial_center" if not step else "single_bucket"
+                        plan = plans[offset]
+                        report = (
+                            {}
+                            if batch.profile
+                            and get_world_rank() == 0
+                            and mode != "repack"
+                            else None
+                        )
+                        output = plan.predict(
+                            forward_dit,
+                            model,
+                            video,
+                            audio,
+                            step,
+                            slot,
+                            profile=current_platform.is_npu() and batch.profile,
+                            diagnostics=report,
+                        )
+                        if report is not None:
+                            (_, stop, _, audio_stop), (start, _, audio_start, _) = (
+                                plan.ranges
+                            )
+                            report.update(
+                                ranges=plan.ranges,
+                                offset=offset,
+                                scores=scores,
+                                reason=reason,
+                                adaptive_decision_host_ms=decision_ms,
+                                extra_context_tokens=sum(
+                                    w.context.numel()
+                                    for w in plan.windows
+                                    if w.context is not None
+                                ),
+                                video_rope_bounds=plan.video_times[
+                                    [start, stop]
+                                ].tolist(),
+                                audio_rope_bounds=plan.audio_times[
+                                    [audio_start, audio_stop]
+                                ].tolist(),
+                                video_overlap_seconds=(
+                                    (
+                                        plan.video_times[[start, stop]]
+                                        - plan.video_times[0]
+                                    )
+                                    / 40
+                                ).tolist(),
+                                audio_overlap_seconds=(
+                                    (
+                                        plan.audio_times[[audio_start, audio_stop]]
+                                        - plan.audio_times[0]
+                                    )
+                                    / 40
+                                ).tolist(),
+                                video_ramp_endpoints=plan.video_ramp[[0, -1]].tolist(),
+                                audio_ramp_endpoints=plan.audio_ramp[[0, -1]].tolist(),
+                                context_rows=[
+                                    w.context.numel() if w.context is not None else 0
+                                    for w in plan.windows
+                                ],
+                                packed_rows=[
+                                    w.branch.static_kwargs["img_position_ids"].shape[1]
+                                    for w in plan.windows
+                                ],
+                            )
+                            logger.info(
+                                "H3 seam request=%s step=%d %s",
+                                batch.request_id,
+                                step,
+                                report,
+                            )
+                        return output
+
             initial_video, initial_audio = _expand_initial_rows(ctx, positive)
             if parity:
                 _log_window_parity(
@@ -1203,6 +1347,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     model_forward=forward_dit,
                     window_forward=window_forward,
                     window_policy=window_policy,
+                    window_timestep_bits=window_timestep_bits,
                     positive=positive,
                     initial_video_rows=initial_video,
                     initial_audio_rows=initial_audio,
@@ -1226,7 +1371,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     if get_world_rank() == 0:
                         logger.info(
                             "H3 denoise mode=%s scheduler_updates=%d dit_evaluations=%d "
-                            "request=%s phase=%s policy=%s profiled=%d diagnostic=%d "
+                            "request=%s phase=%s policy=%s seam_policy=%s profiled=%d diagnostic=%d "
                             "video_rows=%d audio_rows=%d window_rows=%s sigma_video=%s sigma_audio=%s",
                             mode or "native",
                             updates,
@@ -1234,6 +1379,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             batch.request_id,
                             "server-warmup" if batch.is_warmup else "request",
                             window_policy or "-",
+                            os.getenv("SGLANG_H3_SEAM_POLICY", "-"),
                             int(bool(batch.profile)),
                             int(parity or count_blocks),
                             video_rows.shape[0],
