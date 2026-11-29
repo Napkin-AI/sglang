@@ -1,5 +1,40 @@
 # Phase 7 coding freeze — device validation pending
 
+## Phase 7.1 final correction pass
+
+Separate branch `feat/minimax-h3-phase7-final-fixes` starts at frozen Phase 7
+`1900c266e1cc44318d7548498ef9413f9d339d6d`. Phase 6/7 freeze refs are unchanged.
+
+- `311a3916ff`: direct three-window assembly in existing request workspace;
+  nested reference without workspace and two-window path retained. Exact CPU
+  FP32/BF16 regression across unequal/shifted geometry, both modalities and reuse.
+- `6457d91c4b`: contiguous audio indices once per plan, avoiding repeated flatten
+  allocations. Regression also checks flatten shares the prepared index storage.
+- `8f63b4131e`: NPU rotary consumer dtype/cache identity, hoisting the existing
+  per-block table cast after trigonometry. FP32 precision islands untouched.
+  CPU mocked-device table tests plus existing CPU autocast regression pass.
+- Final recipe correction explicitly sets VDN `--tp-size 2 --ulysses-degree 4
+  --ring-degree 1` on eight devices. Manifest adds shifted three-window 0.05 and
+  a gated accepted-window plus selective-INT8 combination using fresh windowed Q0.
+
+Re-audited dense SwiGLU producer, FC2 tuple consumer, ABI/fallback/shape guards
+and per-rank receipts. Three focused host tests pass; no quantization code change
+was justified. VAE already reuses NPU norm, SwiGLU and attention implementations;
+normalization precision and canonical output layout copies retained. Reviewed
+Omni #10253 at `e5d40fa09b0fd8e289821cd66fcd04d9411397aa`; packed FIR/polyphase
+and stage upsampling rewrites deferred because they require additional numerical
+and NPU validation. No optional port, kernel, synchronization or scheduler work.
+
+24 focused host checks passed (18 window/scheduler, 3 VAE, 3 INT8); scoped
+lint/format, AST, whitespace, bash syntax and manifest/recipe checks passed.
+System Python lacked pybase64 and the general code venv lacked
+Triton; the existing sglang venv runs the checks without installation. No hardware,
+benchmark, model download or overnight execution. See updated device handoff for
+matched frozen Phase 7 versus Phase 7.1 controls. Full final SHA is in the external
+PHASE71_DELIVERY.json and delivered PHASE71_DEVICE_HANDOFF.md beside this checkout.
+
+The following sections describe the unchanged historical Phase 7 freeze.
+
 Final review completed in Task 05. Supported implementations are committed;
 12 FPS remains blocked. No hardware correctness, quality, memory fit, stall
 elimination or speedup is claimed. Final full freeze SHA is in the delivery

@@ -61,7 +61,7 @@ export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 export SGLANG_H3_LOG_DENOISE=1
 # Fresh shell: only the receipt log above; no H3 experiments or Cache-DiT controls.
 sglang serve --model-path "${VDN_MODEL:?Existing materialized VDN overlay}" \
- --served-model-name vdn-h3-phase7 --num-gpus 8 --ulysses-degree 4 --ring-degree 1 \
+ --served-model-name vdn-h3-phase7 --num-gpus 8 --tp-size 2 --ulysses-degree 4 --ring-degree 1 \
  --attention-backend hybrid_window_attn_h3 \
  --component-attention-backends video-vae=fa \
  --enable-torch-compile false --enable-breakable-cuda-graph false --port 30104

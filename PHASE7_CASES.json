@@ -1,9 +1,10 @@
 {
   "schema_version": 1,
   "status": "prepared_not_executed",
-  "branch": "feat/minimax-h3-phase7-runtime",
+  "branch": "feat/minimax-h3-phase7-final-fixes",
+  "phase7_sha": "1900c266e1cc44318d7548498ef9413f9d339d6d",
   "phase6_sha": "04e3fbec96f51a838f150e02e938ed2000635580",
-  "implementation_sha": "2d7b28b30e2352a33a2a46f863e187f6e63ef65c",
+  "implementation_sha": "8f63b4131e95be3c413540b94bb44841e321776c",
   "require_clean_source": true,
   "launcher": "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh",
   "workload": {
@@ -89,6 +90,17 @@
       "launcher_case": "W2",
       "env": {
         "SGLANG_H3_WINDOW_COUNT": "3"
+      },
+      "updates": 4,
+      "logical_calls": 12
+    },
+    {
+      "id": "three-shifted-overlap05",
+      "launcher_case": "W2",
+      "env": {
+        "SGLANG_H3_WINDOW_COUNT": "3",
+        "H3_SEAM_POLICY": "shifted",
+        "SGLANG_H3_WINDOW_OVERLAP": "0.05"
       },
       "updates": 4,
       "logical_calls": 12
@@ -321,6 +333,7 @@
         "c1-overlap05",
         "three-fixed",
         "three-shifted",
+        "three-shifted-overlap05",
         "three-glll"
       ],
       "gate": "standalone geometry/AV/multi-prompt quality before combination"
@@ -330,6 +343,12 @@
       "source": "delivered_final_sha",
       "case": "selective_int8",
       "gate": "fresh same-SHA Q0 per placement/lane; observed M/N/K; plain before fused"
+    },
+    {
+      "id": "accepted-window-selective-int8",
+      "source": "delivered_final_sha",
+      "case": "accepted temporal screen plus accepted selective_int8",
+      "gate": "both standalone screens accepted; fresh same-SHA/checkpoint/placement windowed Q0 map and Q3 allowlist; rerun combined numerics, multi-prompt AV quality and complete E2E before promotion"
     },
     {
       "id": "vdn-independent",

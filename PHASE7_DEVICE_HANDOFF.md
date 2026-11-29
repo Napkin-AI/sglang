@@ -1,11 +1,14 @@
-# Phase 7 — final device handoff
+# Phase 7.1 — final device handoff
 
 Prepared only. Device correctness, quality, memory fit, stall elimination and
 speedup are NOT accepted. No device/benchmark, model download, installation,
 server modification or overnight queue was executed by this coding session.
 
-Research branch: `feat/minimax-h3-phase7-runtime` in OrangeRedeng/sglang.
-Implementation through `2d7b28b30e`; freeze is the commit containing this document.
+Research branch: `feat/minimax-h3-phase7-final-fixes` in OrangeRedeng/sglang.
+Frozen Phase 7 control: `1900c266e1cc44318d7548498ef9413f9d339d6d`.
+Phase 7.1 runtime optimizations through `8f63b4131e`; the final commit also fixes
+the VDN recipe and extends the manifest. The full final SHA is in
+`PHASE71_DELIVERY.json` beside the checkout and the delivered copy of this handoff.
 Use the full final SHA in the delivery receipt, not a moving branch name.
 Clean Phase 6 reference: `04e3fbec96f51a838f150e02e938ed2000635580`.
 Keep separate checkouts. The original Phase 6/historical refs are unchanged.
@@ -17,14 +20,62 @@ runtime LoRA. Request 15 seconds, canonical prompt below, seed 1101; require
 and INT8 cases remain numerical/quality-pending even with quality="exact".
 Native 12 FPS is NOT implemented; omit it from the queue.
 
+## Phase 7.1 changes and admission
+
+- Three-window workspace fusion copies three exclusive regions and writes two
+  disjoint FP32 lerp seams directly into final request-owned video/audio buffers.
+  No full merged FP32 intermediate. Requires the existing workspace=1 admission:
+  eager global-local T2VA, three valid windows, fixed/shifted disjoint seams,
+  matching shapes/dtypes and one consumer stream. Workspace=0 retains the nested
+  reference. Two-window fusion, absolute positions and audio channel order remain.
+- Audio index rows become contiguous once per window plan; later flattening is
+  a view. No new cache lifetime, stream, synchronization or scheduler change.
+- LightVAE/native ViT NPU rotary tables retain existing trigonometry and cache
+  the existing consumer cast for FP16/BF16. Actual NPU autocast dtype participates
+  in cache identity; module `_apply` still invalidates caches. FP32 embedding,
+  output projection and normalization policies remain. Check same-latent parity
+  at each admitted dtype, with cache hits and dtype/device transitions.
+- Existing NPU RMSNorm/RMSNormNoWeight, SiluAndMul and USPAttention dispatch are
+  already used by LightVAE12's retained ViT blocks; no parallel backend added.
+  Persistent block linear preparation, positional-grid cache and compact frame
+  transfer already exist. Remaining FP32 normalization casts and canonical frame
+  copies preserve precision and encoder layout; no speculative removal.
+- Dense INT8 producer/FC2 audit found no second activation quantization or
+  per-call format conversion in the tuple path. ABI, ND/BF16/shape/K guards,
+  pre-launch fallback, selected-op error propagation and per-rank dispatch
+  receipts remain. Require installed ABI and actual receipt/trace evidence.
+- [Omni #10253](https://github.com/vllm-project/vllm-omni/pull/10253), reviewed at
+  `e5d40fa09b0fd8e289821cd66fcd04d9411397aa`, uses compatible BigVGAN-style
+  FP32 FIR ingredients, but dense channel packing/polyphase FIR and stage
+  ConvTranspose rewrites change contraction order, caches and crop/bias handling.
+  No small exact-rounding subset was established for this decoder on NPU.
+  Deferred within the final correction budget; no audio rewrite imported.
+
+Focused CPU regressions compare direct workspace with the unchanged nested
+reference exactly for FP32/BF16, unequal shifted window lengths, both modalities
+and three consecutive reuses. Mocked NPU table preparation checks the existing
+FP16/BF16 consumer rounding; it does not execute NPU rotary or verify device dtype
+transitions. Device correctness and performance still require the matched runs.
+
 ## Controls and isolation
 
-Run the final Phase 7 HOST launcher for both checkouts; H3_CONTAINER_REPO selects
+Run the final Phase 7.1 HOST launcher for each checkout; H3_CONTAINER_REPO selects
 which matching INSIDE launcher/server source executes. This keeps the new host
 isolation for clean Phase 6 comparisons without modifying Phase 6 code. Set
 H3_SOURCE_SHA to the corresponding full SHA. The inside launcher verifies it;
 Phase 7 also rejects tracked changes, untracked files and artifacts inside source.
 Manually verify the same clean-source/artifact conditions for frozen Phase 6.
+
+First compare frozen Phase 7 with final Phase 7.1: native against native and C1
+against C1, then the identical three-shifted overlap=0.05 configuration on both.
+Keep container, checkpoint/LightVAE hashes, topology, prompt/seed, schedule,
+precision, encoder/quality settings and warm-up count identical. Set source SHA
+to each exact clean checkout; leave all other controls matched. Record complete
+client E2E median/mean/max/n, stage times and all slow successes; profile separately.
+Compare RGB/PCM from the same saved latents and review seams/AV on multiple prompts
+and seeds. New workspace source equivalence is host evidence only. NPU parity,
+peak memory, late-step timing and speedup remain unmeasured. Historical Phase 6
+controls remain available below, and must not be mixed with this matched pair.
 
 The host wrapper clears inherited container H3_, SGLANG_H3_, SGLANG_CACHE_DIT_
 and SGLANG_LORA controls, Ulysses pipeline groups and profiler controls. It
@@ -138,6 +189,8 @@ run_c1_case c1-profile H3_PROFILE=1 H3_REPEATS=1
 run_c1_case overlap05 SGLANG_H3_WINDOW_OVERLAP=0.05
 run_c1_case three-fixed SGLANG_H3_WINDOW_COUNT=3 H3_SEAM_POLICY=fixed
 run_c1_case three-shifted SGLANG_H3_WINDOW_COUNT=3
+run_c1_case three-shifted-overlap05 SGLANG_H3_WINDOW_COUNT=3 \
+ H3_SEAM_POLICY=shifted SGLANG_H3_WINDOW_OVERLAP=0.05
 run_c1_case three-glll SGLANG_H3_WINDOW_COUNT=3 H3_WINDOW_POLICY=GLLL
 ```
 
@@ -188,6 +241,23 @@ BF16 contiguous ND input and FP32 per-token dequant scales. Runtime schema/defau
 shape/K/dtype/format admission precedes dispatch; ineligible paths stay plain.
 Selected operator errors propagate. Tuple GEMM output is BF16, with existing FC2
 TP reduction. Primary npu_swiglu_quant's width cap excludes canonical TP2.
+
+After standalone window AND INT8 acceptance, retain the accepted window controls,
+capture a fresh windowed Q0 map at the final SHA/checkpoint/placement, and generate
+its own Q3 FC2 allowlist. For the explicit shifted three-window 0.05 candidate:
+
+```bash
+run_c1_case three05-q0 SGLANG_H3_WINDOW_COUNT=3 H3_SEAM_POLICY=shifted \
+ SGLANG_H3_WINDOW_OVERLAP=0.05 H3_QUANT_CASE=Q0
+# Generate fc2.json from this run's precision-rank-0.json using the recipe above.
+run_c1_case three05-fc2 SGLANG_H3_WINDOW_COUNT=3 H3_SEAM_POLICY=shifted \
+ SGLANG_H3_WINDOW_OVERLAP=0.05 H3_QUANT_CASE=Q3 \
+ H3_QUANT_REFERENCE="$H3_QUANT_REFERENCE" H3_QUANT_ALLOWLIST="$H3_ARTIFACT_PREFIX/fc2.json"
+# Only after plain Q3 passes, repeat with SGLANG_H3_NPU_SWIGLU_QUANT=1.
+```
+
+Combined acceptance is separate: compare against its matching windowed Q0,
+review AV/seams and complete E2E again. Do not reuse a native/two-window Q0 map.
 
 Check installed TorchNPU/CANN schemas against pinned source evidence in
 PHASE7_CODE_STATE.md; torch_npu was absent locally. Require actual per-rank
