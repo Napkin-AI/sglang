@@ -34,8 +34,24 @@ from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_video_vae.batching imp
 from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_video_vae.klvae import (
     AutoencoderKL,
 )
+from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_video_vae.vae_vit import (
+    _autocast_disabled,
+    _linear_with_module_dtype,
+)
 from sglang.test.kernels.minimax_h3_vae import _h3_install_gate as _install_gate
 from sglang.test.kernels.minimax_h3_vae import _h3_tiny_vae as _tiny_vae
+
+
+def test_decoder_precision_island_overrides_device_autocast():
+    linear = torch.nn.Linear(4, 4).eval()
+    value = torch.tensor([[0.13, -0.27, 1.01, 0.33]])
+    expected = linear(value)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        with _autocast_disabled(value):
+            actual = _linear_with_module_dtype(linear, value)
+        assert torch.is_autocast_enabled("cpu")
+    assert actual.dtype == torch.float32
+    assert torch.equal(actual, expected)
 
 
 def test_adjacent_batches_preserve_complete_sample_order_and_capacity():

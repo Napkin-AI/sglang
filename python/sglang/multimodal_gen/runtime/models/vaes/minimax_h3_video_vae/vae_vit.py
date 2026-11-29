@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 # ViT3D video and 2D image decoders for the MiniMax H3 visual VAE.
-from contextlib import nullcontext
-
 import torch
 import torch.distributed as dist
 import torch.nn as nn
@@ -27,8 +25,9 @@ def _linear_with_module_dtype(linear, tensor, out_dtype=None):
     return output
 
 
-def _cuda_autocast_disabled(tensor: torch.Tensor):
-    return torch.autocast("cuda", enabled=False) if tensor.is_cuda else nullcontext()
+def _autocast_disabled(tensor: torch.Tensor):
+    # FP32 embedding/output projections must stay FP32 under NPU autocast too.
+    return torch.autocast(tensor.device.type, enabled=False)
 
 
 def _fused_blocks_available(blocks, hidden_states) -> bool:
@@ -378,7 +377,7 @@ class ViT3DDecoder(ViTBase):
         hidden_states = self._pack_latents(x)
         latent_size = (latent_T, latent_H, latent_W)
 
-        with _cuda_autocast_disabled(hidden_states):
+        with _autocast_disabled(hidden_states):
             hidden_states = _linear_with_module_dtype(
                 self.x_embedder, hidden_states, hidden_states.dtype
             )
@@ -459,7 +458,7 @@ class ViT3DDecoder(ViTBase):
 
         hidden_states = self.apply_mask_postprocess(hidden_states, num_patches)
 
-        with _cuda_autocast_disabled(hidden_states):
+        with _autocast_disabled(hidden_states):
             output = _linear_with_module_dtype(
                 self.proj_out, hidden_states, hidden_states.dtype
             )

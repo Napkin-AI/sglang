@@ -2,7 +2,6 @@
 # Transformer building blocks for the MiniMax H3 visual VAE ViT decoder.
 import functools
 import math
-from contextlib import nullcontext
 from typing import Optional
 
 import torch
@@ -149,10 +148,7 @@ class RotaryEmbeddingND(nn.Module):
         if D != self.n_dim:
             raise ValueError(f"Expected {self.n_dim} dimensions, got {D}")
 
-        autocast_context = (
-            torch.autocast("cuda", enabled=False) if img_ids.is_cuda else nullcontext()
-        )
-        with autocast_context:
+        with torch.autocast(img_ids.device.type, enabled=False):
             angles = (
                 self.angle_scale
                 * img_ids[:, :, :, None]
