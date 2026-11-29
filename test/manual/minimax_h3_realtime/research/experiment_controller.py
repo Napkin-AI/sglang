@@ -742,7 +742,7 @@ def fingerprint_case(manifest, case):
     """
     return digest(
         dict(
-            source_sha=manifest["source_sha"],
+            **case_source(manifest, case),
             checkpoint=manifest["contract"]["checkpoint_manifest_sha256"],
             contract=manifest["contract"],
             adapter=case["adapter"],
@@ -1066,6 +1066,15 @@ def results(directory, adapter, deadline, samples=1, source_sha=None, devices=No
             comparison.get("source_sha", "").strip() == source_sha,
             "Execution source SHA differs from the approved branch",
         )
+    if "visible_devices" in comparison:
+        require(
+            comparison["visible_devices"] == devices,
+            "Execution device list differs from the approved allocation",
+        )
+        require(
+            comparison.get("tracked_dirty") is False,
+            "Execution checkout has unapproved tracked patches",
+        )
     records = [
         json.loads(line) for line in (run / "samples.jsonl").read_text().splitlines()
     ]
@@ -1084,6 +1093,25 @@ def results(directory, adapter, deadline, samples=1, source_sha=None, devices=No
     )
     for match in matches.values():
         validate_denoise_match(match, adapter)
+    if "visible_devices" in comparison:
+        counts = json.loads((run / "execution_counts.json").read_text())
+        require(
+            counts["visible_devices"] == devices
+            and set(counts["requests"]) == request_ids,
+            "Wrong execution-counter identity",
+        )
+        for request, ranks in counts["requests"].items():
+            actual = re.search(
+                r"scheduler_updates=(\d+) dit_evaluations=(\d+)", matches[request]
+            )
+            expected = dict(
+                scheduler_updates=int(actual[1]), dit_evaluations=int(actual[2])
+            )
+            require(
+                set(ranks) == {str(rank) for rank in range(len(devices))}
+                and all(row == expected for row in ranks.values()),
+                "Incomplete or inconsistent per-rank NFE",
+            )
     if adapter.startswith("R02.Q") and devices is not None:
         expected_method = "bf16" if adapter == "R02.Q0" else "w8a8_int"
         if adapter in ("R02.Q5", "R02.Q5_FFN", "R02.Q5_ALLOWLIST"):
@@ -1172,18 +1200,30 @@ def results(directory, adapter, deadline, samples=1, source_sha=None, devices=No
                 and item.get("replay_failures", 0) == 0,
                 "R06 VAE graph/overlap receipt does not match the case",
             )
+    excluded = bool(profile or diagnostic or comparison.get("diagnostic"))
+    timing = (
+        dict(
+            sample_count=0,
+            median_client_s=None,
+            p90_client_s=None,
+            significance="diagnostic",
+        )
+        if excluded
+        else aggregate_samples(client_samples)
+    )
     evidence = dict(
         artifacts=str(run),
+        diagnostic=excluded,
+        source_sha=comparison["source_sha"].strip(),
+        source_root=comparison.get("source_root"),
+        launcher=comparison.get("launcher"),
+        source_diff_sha256=comparison.get("source_diff_sha256"),
+        visible_devices=comparison.get("visible_devices", devices),
         output_sha256=hashes,
         quality="review_required",
         request_ids=sorted(request_ids),
-        **aggregate_samples(client_samples),
+        **timing,
     )
-    if profile or diagnostic:
-        # Profiled and diagnostic runs are scope-separated: no client-seconds
-        # claim at all, and diagnostics never enter the timing aggregate.
-        evidence["median_client_s"] = None
-        evidence["p90_client_s"] = None
     return evidence
 
 
@@ -1368,9 +1408,7 @@ def campaign(manifest, directory, config=None):
                             manifest["contract"]["devices"],
                             manifest["contract"]["checkpoint_manifest_sha256"],
                         )
-                        status = (
-                            "diagnostic" if REGISTRY[case["adapter"]][1] else "measured"
-                        )
+                        status = "diagnostic" if evidence["diagnostic"] else "measured"
                     cleanup_confirmed = status in (
                         "completed",
                         "cancelled",

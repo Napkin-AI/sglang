@@ -19,6 +19,8 @@ if [[ ${1:-} != --inside ]]; then
         H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS SGLANG_H3_LASER_HEAD_ALIGN \
         H3_SP_SIZE H3_RING_SIZE SGLANG_H3_LASER_SP8_PAD_HEADS \
         H3_ADALN_ONLINE H3_SEAM_POLICY \
+        H3_SOURCE_SHA H3_SOURCE_ROOT H3_LAUNCHER SGLANG_H3_WINDOW_WORKSPACE \
+        SGLANG_DIFFUSION_SYNC_STAGE_PROFILING SGLANG_H3_ATTN_DISPATCH_LOG SGLANG_H3_ADALN_MEMO_STATS SGLANG_H3_SELECTIVE_FFN_LOG \
         H3_QUANT_CASE H3_QUANT_REFERENCE H3_QUANT_ALLOWLIST H3_QUANT_CAPTURE H3_QUANT_REPLAY \
         H3_SERVE_ONLY H3_BIND_HOST H3_LASER_CROP_BEFORE_CAST H3_WINDOW_PARITY H3_GLOBAL_STEPS H3_PROMPT H3_SEED H3_REPEATS H3_PROFILE H3_PIN_CPU_MEMORY H3_NUM_GPUS H3_STARTUP_TIMEOUT H3_REQUEST_TIMEOUT \
         SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP ASCEND_RT_VISIBLE_DEVICES; do
@@ -29,6 +31,10 @@ fi
 shift
 cd "$1"
 shift
+actual_source=$(git rev-parse HEAD)
+if [[ -v H3_SOURCE_SHA && "$H3_SOURCE_SHA" != "$actual_source" ]]; then
+    echo "Execution checkout SHA differs from H3_SOURCE_SHA." >&2; exit 2
+fi
 
 case_id=${1:-B0}
 if (( $# > 2 )) || [[ "$case_id" == -* || "${2:-}" == -* ]]; then
@@ -140,6 +146,20 @@ if [[ ! -v SGLANG_H3_LASER_SP8_PAD_HEADS ]]; then
 fi
 visible=${ASCEND_RT_VISIBLE_DEVICES:-$(seq -s, 0 "$((devices - 1))")}
 if [[ "$case_id" == B3 ]]; then visible=${H3_B3_DEVICES:-0,1,2,3}; fi
+if [[ ! "$visible" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+    echo "Visible devices must be a complete comma-separated list of integer IDs." >&2; exit 2
+fi
+IFS=, read -r -a visible_devices <<< "$visible"
+if (( ${#visible_devices[@]} != devices )); then
+    echo "The complete visible-device list must match H3_NUM_GPUS." >&2; exit 2
+fi
+declare -A seen_devices=()
+for device in "${visible_devices[@]}"; do
+    if [[ ! "$device" =~ ^(0|[1-9][0-9]*)$ || -v seen_devices[$device] ]]; then
+        echo "Visible devices must be distinct nonnegative integer IDs." >&2; exit 2
+    fi
+    seen_devices[$device]=1
+done
 if [[ -v H3_ATTENTION_BACKEND ]]; then
     if [[ "$case_id" != B0 || "$devices" != 8 ||
         ( "$H3_ATTENTION_BACKEND" != fa && "$H3_ATTENTION_BACKEND" != ascend_sparse_attn ) ]]; then
@@ -201,6 +221,15 @@ if [[ -v H3_SEAM_POLICY && ${SGLANG_H3_WINDOW_MODE:-} != global-local ]]; then
     echo "H3_SEAM_POLICY requires W2–W4." >&2; exit 2
 fi
 export SGLANG_H3_SEAM_POLICY="${H3_SEAM_POLICY:-fixed}"
+case ${SGLANG_H3_WINDOW_WORKSPACE:-0} in
+    0) ;;
+    1)
+        if [[ ${SGLANG_H3_WINDOW_MODE:-} != local && ${SGLANG_H3_WINDOW_MODE:-} != global-local ]]; then
+            echo "Window workspace requires two-window W1–W4 execution." >&2; exit 2
+        fi
+        ;;
+    *) echo "SGLANG_H3_WINDOW_WORKSPACE must be 0 or 1." >&2; exit 2 ;;
+esac
 case ${H3_ADALN_ONLINE:-false} in
     true) export SGLANG_H3_NPU_ADALN_MEMO=0 ;;
     false) ;;
@@ -333,10 +362,12 @@ printf 'checkpoint_manifest_sha256=%s\nvideo_shift=%s\naudio_shift=%s\nlaser_cro
     "$identity" "$video_shift" "$audio_shift" "$SGLANG_H3_LASER_CROP_BEFORE_CAST" \
     "$SGLANG_H3_WINDOW_PARITY" "$SGLANG_CACHE_DIT_ENABLED" >> "$output/launch.txt"
 cp "$H3_CHECKPOINT_MANIFEST" "$output/checkpoint.json"
-git rev-parse HEAD > "$output/source.txt" 2>/dev/null || true
-git diff --binary HEAD > "$output/source.diff" 2>/dev/null || true
+printf '%s\n' "$actual_source" > "$output/source.txt"
+git diff --binary HEAD > "$output/source.diff"
+git rev-parse --show-toplevel > "$output/source_root.txt"
+realpath "${BASH_SOURCE[0]}" > "$output/launcher.txt"
 echo "Artifacts: $output"
-echo "Starting $case_id with $attention, TP2, SP$sp (Ulysses $((sp / ring)), Ring $ring)"
+echo "Starting $case_id with $attention, TP$tp, SP$sp (Ulysses $ulysses, Ring $ring)"
 echo "Devices $visible (HTTP $port, rendezvous $master_port)"
 if [[ ${H3_SERVE_ONLY:-0} == 1 ]]; then
     exec "${args[@]}"
@@ -404,7 +435,7 @@ validate_request(payload, os.environ["SGLANG_H3_RESEARCH_FAMILY"], served_model)
 assert_endpoint(client, served_model)
 (out / "request.json").write_text(json.dumps(payload, indent=2))
 git_state = dict(
-    sha=(out / "source.txt").read_text(),
+    sha=(out / "source.txt").read_text().strip(),
     diff=(out / "source.diff").read_text(),
 )
 align_raw = os.getenv("SGLANG_H3_LASER_HEAD_ALIGN", "")
@@ -451,9 +482,17 @@ laser_topology = dict(
 comparison = dict(
     laser_topology=laser_topology,
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
-    precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in ("SGLANG_H3_WINDOW_PARITY","SGLANG_H3_COUNT_BLOCKS")),
+    precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in (
+        "SGLANG_H3_WINDOW_PARITY", "SGLANG_H3_COUNT_BLOCKS", "SGLANG_DIFFUSION_SYNC_STAGE_PROFILING",
+        "SGLANG_H3_ATTN_DISPATCH_LOG", "SGLANG_H3_ADALN_MEMO_STATS", "SGLANG_H3_SELECTIVE_FFN_LOG",
+    )) or bool(os.getenv("SGLANG_H3_QUANT_CAPTURE") or os.getenv("SGLANG_H3_QUANT_REPLAY")),
     request=payload, source_sha=git_state["sha"], source_diff_sha256=digest(git_state["diff"]),
     placement=os.environ["H3_LAUNCH_PLACEMENT"],
+    source_root=(out / "source_root.txt").read_text().strip(),
+    launcher=(out / "launcher.txt").read_text().strip(),
+    tracked_dirty=bool(git_state["diff"]),
+    visible_devices=[int(device) for device in os.environ["ASCEND_RT_VISIBLE_DEVICES"].split(",")],
+    window_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE", "0"),
     adaln_memo=os.getenv("SGLANG_H3_NPU_ADALN_MEMO", "default"),
     adaln_online=os.getenv("H3_ADALN_ONLINE", "false"),
     seam_policy=os.environ["SGLANG_H3_SEAM_POLICY"],
@@ -494,7 +533,7 @@ for index in range(repeats + 1):
         perf = json.loads((out / f"sample-{index}.perf.json").read_text())
         if perf["request_id"] != response["id"] or not perf["steps"]:
             raise ValueError("Missing request-scoped server stage timings")
-    record = dict(case=case, warmup=index == 0, diagnostic=comparison["diagnostic"], profiled=profiling and index > 0, e2e_s=elapsed, media=media, response=response, http_timings=http_timings)
+    record = dict(case=case, source_sha=comparison["source_sha"], source_diff_sha256=comparison["source_diff_sha256"], visible_devices=comparison["visible_devices"], warmup=index == 0, diagnostic=comparison["diagnostic"], profiled=profiling and index > 0, e2e_s=elapsed, media=media, response=response, http_timings=http_timings)
     with (out / "samples.jsonl").open("a") as stream:
         print(json.dumps(record), file=stream)
     print(f"{case} {label}: {elapsed:.2f}s, {frames} frames", flush=True)
@@ -531,7 +570,18 @@ pattern = re.compile(
 )
 expected_ids = {sample["response"]["id"] for sample in samples if not sample["warmup"]}
 records = {}
+rank_counts = {request: {} for request in expected_ids}
+execution_pattern = re.compile(
+    r"H3 denoise execution request=(\S+) rank=(\d+) scheduler_updates=(\d+) dit_evaluations=(\d+)"
+)
 for line in (out / "server.log").read_text().splitlines():
+    execution = execution_pattern.search(line)
+    if execution and execution[1] in rank_counts:
+        request, rank, updates, nfe = execution.groups()
+        rank, updates, nfe = int(rank), int(updates), int(nfe)
+        if str(rank) in rank_counts[request] or (updates, nfe) != (steps, evaluations):
+            raise RuntimeError(f"Invalid/duplicate per-rank execution counters: {line}")
+        rank_counts[request][str(rank)] = dict(scheduler_updates=updates, dit_evaluations=nfe)
     match = pattern.search(line)
     if not match or match[4] not in expected_ids:
         continue
@@ -569,6 +619,11 @@ if os.getenv("SGLANG_H3_COUNT_BLOCKS") == "1":
     (out / "block_counts.json").write_text(json.dumps(counters, indent=2))
 if missing := expected_ids - records.keys():
     raise RuntimeError(f"Missing denoising records for request IDs: {sorted(missing)}")
+visible_devices = [int(device) for device in os.environ["ASCEND_RT_VISIBLE_DEVICES"].split(",")]
+for request, counts in rank_counts.items():
+    if set(counts) != {str(rank) for rank in range(len(visible_devices))}:
+        raise RuntimeError(f"Incomplete per-rank execution counters for {request}")
+(out / "execution_counts.json").write_text(json.dumps(dict(visible_devices=visible_devices, requests=rank_counts), indent=2))
 (out / "denoise.txt").write_text("\n".join(records.values()) + "\n")
 (out / "denoise_matches.json").write_text(json.dumps(records, indent=2))
 times = [sample["e2e_s"] for sample in samples if not sample["warmup"] and not sample["profiled"] and not sample["diagnostic"]]
