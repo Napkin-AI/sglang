@@ -17,6 +17,7 @@ EXTRA = {
     "SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS",
     "SGLANG_DIFFUSION_SYNC_STAGE_PROFILING",
     "SGLANG_DIFFUSION_TORCH_PROFILER_DIR",
+    "SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK",
     "SGLANG_PROFILE_RECORD_SHAPES",
 }
 PREFIXES = ("H3_", "SGLANG_H3_", "SGLANG_CACHE_DIT_", "SGLANG_LORA")
@@ -43,9 +44,10 @@ def run_with_stale_container(tmp_path, overrides):
             SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS='9',
             SGLANG_DIFFUSION_SYNC_STAGE_PROFILING='1',
             SGLANG_DIFFUSION_TORCH_PROFILER_DIR='/stale/profiles',
+            SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK='0',
             SGLANG_PROFILE_RECORD_SHAPES='1', ASCEND_RT_VISIBLE_DEVICES='99')
         env['PHASE7_TARGET'] = json.dumps(rest[index:])
-        capture = "import json, os\nextra = {'ASCEND_RT_VISIBLE_DEVICES', 'SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS', 'SGLANG_DIFFUSION_SYNC_STAGE_PROFILING', 'SGLANG_DIFFUSION_TORCH_PROFILER_DIR', 'SGLANG_PROFILE_RECORD_SHAPES'}\ndata = {key: value for key, value in os.environ.items() if key.startswith(('H3_', 'SGLANG_H3_', 'SGLANG_CACHE_DIT_', 'SGLANG_LORA')) or key in extra}\ndata['target'] = json.loads(os.environ['PHASE7_TARGET'])\nwith open(os.environ['PHASE7_OUTPUT'], 'w') as handle:\n    json.dump(data, handle)\n"
+        capture = "import json, os\nextra = {'ASCEND_RT_VISIBLE_DEVICES', 'SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS', 'SGLANG_DIFFUSION_SYNC_STAGE_PROFILING', 'SGLANG_DIFFUSION_TORCH_PROFILER_DIR', 'SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK', 'SGLANG_PROFILE_RECORD_SHAPES'}\ndata = {key: value for key, value in os.environ.items() if key.startswith(('H3_', 'SGLANG_H3_', 'SGLANG_CACHE_DIT_', 'SGLANG_LORA')) or key in extra}\ndata['target'] = json.loads(os.environ['PHASE7_TARGET'])\nwith open(os.environ['PHASE7_OUTPUT'], 'w') as handle:\n    json.dump(data, handle)\n"
         command = ['bash', '-c', args[4], args[5], *rest[:index], sys.executable, '-c', capture]
         raise SystemExit(subprocess.run(command, env=env).returncode)
     """)
@@ -84,6 +86,7 @@ def test_explicit_controls_survive_isolation_without_shell_evaluation(tmp_path):
         SGLANG_H3_WINDOW_COUNT="2",
         SGLANG_H3_NPU_FRAME_TRANSFER="1",
         SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS="2",
+        SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK="0",
         ASCEND_RT_VISIBLE_DEVICES="0,1,2,3",
     )
     result = run_with_stale_container(tmp_path, explicit)
@@ -115,3 +118,34 @@ def test_artifact_guard_keeps_outputs_outside_source(tmp_path, inside):
     )
     assert result.returncode == (2 if inside else 0)
     assert not prefix.exists()
+
+
+def test_enabled_nan_validation_is_excluded_from_timing():
+    import ast
+    from types import SimpleNamespace
+
+    lines = LAUNCHER.read_text().splitlines()
+    expressions = []
+    for i, line in enumerate(lines):
+        if "<<'PY" not in line:
+            continue
+        end = line.split("<<'", 1)[1].split("'", 1)[0]
+        j = lines.index(end, i + 1)
+        tree = ast.parse("\n".join(lines[i + 1 : j]))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "comparison"
+                for target in node.targets
+            ):
+                expressions.extend(
+                    keyword.value
+                    for keyword in node.value.keywords
+                    if keyword.arg == "diagnostic"
+                )
+    assert len(expressions) == 1
+    code = compile(ast.Expression(expressions[0]), "<comparison diagnostic>", "eval")
+    for value, expected in [("1", False), ("0", True)]:
+        env = {"SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK": value}
+        assert (
+            eval(code, {"os": SimpleNamespace(environ=env, getenv=env.get)}) is expected
+        )
