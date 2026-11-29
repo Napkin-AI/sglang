@@ -3,7 +3,7 @@
   "status": "prepared_not_executed",
   "branch": "feat/minimax-h3-phase7-runtime",
   "phase6_sha": "04e3fbec96f51a838f150e02e938ed2000635580",
-  "implementation_sha": "3ecadfbb20f08e1c4a8fc422b4326381f9aecf72",
+  "implementation_sha": "2a685477249daf8cfc1e39f5cc54e6408dcda26c",
   "require_clean_source": true,
   "launcher": "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh",
   "workload": {
@@ -171,5 +171,56 @@
       "3ecadfbb20f08e1c4a8fc422b4326381f9aecf72"
     ]
   },
-  "task02_implementation_sha": "56157d60a934c29eb83e83f4a7f7a345c5f19ca7"
+  "task02_implementation_sha": "56157d60a934c29eb83e83f4a7f7a345c5f19ca7",
+  "task04_implementation_sha": "2a685477249daf8cfc1e39f5cc54e6408dcda26c",
+  "ready_models": {
+    "selected": "VDN-H3",
+    "status": "implemented_device_validation_pending",
+    "upstream_pr": "https://github.com/sgl-project/sglang/pull/45181",
+    "upstream_head_sha": "3c158dc8703202ba46e756a917ae2ff50c350a8b",
+    "model": "OpenVDN/vdn-minimax-h3",
+    "model_stage": "stage-dmd-step-250",
+    "overlay": "kevin-mi/VDN-H3-overlay",
+    "overlay_revision": "7de18275dddfe59da36a234e222bcdd274963bc3",
+    "require_existing_materialized_checkpoint": true,
+    "offline": true,
+    "topology": {
+      "visible_devices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "tp": 2,
+      "sp": 4,
+      "ring": 1
+    },
+    "attention_backend": "hybrid_window_attn_h3",
+    "quantization": null,
+    "scheduler_updates": 8,
+    "video_shift": 12,
+    "audio_shift": 3,
+    "output_fps": 24,
+    "native_video_vae": true,
+    "lightvae_compatibility_claimed": false,
+    "c1_combinations": false,
+    "device_execution": false,
+    "blockers": [
+      "NPU FIA and eager Cholesky/solve_triangular support",
+      "HCCL ordering",
+      "HBM fit",
+      "AV quality and complete E2E"
+    ],
+    "readiness_document": "PHASE7_READY_MODELS.md",
+    "other_lanes": {
+      "pi-H3": "upstream CUDA DWD; NPU VAE variant unverified",
+      "TAEH3": "dependency and exact weights not established",
+      "LiveVAE": "inference code and weights not released",
+      "FastH3 Dense": "independent pinned Omni recipe only"
+    }
+  }
 }

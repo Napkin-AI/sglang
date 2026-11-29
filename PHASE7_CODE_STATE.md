@@ -49,7 +49,7 @@ matches; that is a search limit, not proof of absence. SGLang #52547 gate fix
 was inspected and is already represented by frozen NPU gate registration.
 Omni #10262/#10297 remain optional ABI-dependent work; no imported code.
 
-Task 02 follows Task 01; Task 03 is recorded below and Task 04 has not started. Protected correction and
+Task 02 follows Task 01; Task 03 is recorded below and Task 04 is recorded below. Protected correction and
 handoff scope is retained; optional ports are deferred.
 
 ## Task 02 — implemented windows, blocked native 12 FPS
@@ -111,7 +111,7 @@ Task 03 publication is recorded in the final delivery receipt, after remote veri
 
 Implementation: `42cdc9a61b`; correction `3ecadfbb20` rejects runtime schemas
 with required omitted arguments (focused schema regression passed). Numerical experiments,
-DEVICE_VALIDATION_PENDING. Task 04 is not started.
+DEVICE_VALIDATION_PENDING. Task 04 is recorded below.
 
 - Q3 CLI `--projections mlp.fc1|mlp.fc2|attn.qkv_proj|attn.out_proj` plus
   `--allowlist-only` generates deterministic whole middle-block allowlists from
@@ -177,3 +177,27 @@ socket-based distributed fixture forbidden by the sandbox; pure tests were
 isolated into `test_minimax_h3_w8a8.py` and completed without that fixture.
 No hardware benchmark, target execution or overnight run. All INT8/fusion
 quality, complete E2E, scale/kernel ABI, HCCL and memory acceptance remain open.
+
+## Task 04 — independent VDN-H3 lane
+
+Implementation `2a68547724`: three adapted runtime paths from open SGLang
+#45181 head `3c158dc8703202ba46e756a917ae2ff50c350a8b`, plus BF16-only NPU
+admission and a pre-collective head-divisibility guard. No whole-branch import.
+Existing CUDA/A5 paths and C1 defaults retained. No new kernels/dependencies.
+See PHASE7_READY_MODELS.md for the five-candidate readiness matrix, exact
+pi-H3/VDN/TAEH3/FastH3 revisions, lineage, licenses and independent recipes.
+
+Initial VDN screen is 8 visible devices, TP2/SP4/Ring1, eight native updates,
+shifts 12/3, unquantized trained VDN model/overlay and original AV output.
+C1 TP2/SP8 padded heads are not compatible with VDN; no padding was added.
+NPU Cholesky/triangular solve, FIA, HCCL, HBM and quality are still unvalidated.
+pi-H3's DWD is CUDA-only upstream; LiveVAE code/weights are not yet released;
+TAEH3 dependency/weights and alternate NPU decoder ABI were not established.
+Only VDN was implemented. Optional high-quality/cache work was skipped.
+
+Six focused host dispatch/admission regressions, scoped Ruff lint/format,
+AST and whitespace checks passed. These checks do not execute FIA/HCCL or
+validate the NPU linear branch. No hardware runs, benchmarks, downloads,
+installation, model preparation or overnight launch. Phase 7's four bounded
+coding tasks have delivered their supported scope; native 12 FPS remains blocked,
+and all device acceptance gates remain open. No further feature expansion.

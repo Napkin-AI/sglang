@@ -236,3 +236,16 @@ Before promotion, compare plain/fused INT8 against BF16 at actual captured shape
 rounding, pre-codec RGB/PCM, multi-prompt motion/speech/AV sync, E2E and peak HBM.
 All transfers, interpolation if ever added, encoding and mux belong in E2E.
 No source-based speedup or bit-exact assertion. Retain C1/plain INT8 fallback.
+
+
+## Task 04 — independent ready-model candidate
+
+Use PHASE7_READY_MODELS.md for the exact prepared VDN launch/request and upstream
+alternatives. VDN uses a separate trained model and process, 8 devices / TP2 /
+SP4 / Ring1, unquantized components, eight native steps with shifts 12/3 and
+24-FPS AV. Do not pass FlashGen manifests, LightVAE12, C1 padding/window/fusion/
+online-AdaLN controls, INT8/MXFP or Cache-DiT. Six host dispatch/admission checks
+passed; no NPU execution or quality acceptance. Screen only after current C1
+controls; fail on missing installed operators or hybrid dispatch. Existing
+Cholesky/triangular-solve NPU support is a concrete outstanding probe. Sixteen
+VDN devices are not admitted via C1's Laser padding. Native 12 FPS stays blocked.
