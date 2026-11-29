@@ -3,7 +3,7 @@
   "status": "prepared_not_executed",
   "branch": "feat/minimax-h3-phase7-runtime",
   "phase6_sha": "04e3fbec96f51a838f150e02e938ed2000635580",
-  "implementation_sha": "2a685477249daf8cfc1e39f5cc54e6408dcda26c",
+  "implementation_sha": "2d7b28b30e2352a33a2a46f863e187f6e63ef65c",
   "require_clean_source": true,
   "launcher": "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh",
   "workload": {
@@ -54,7 +54,8 @@
     "H3_PROFILE": "0",
     "H3_PROMPT": "A curious raccoon explores a quiet forest in one continuous shot.",
     "H3_SEED": "1101",
-    "SGLANG_H3_NPU_SWIGLU_QUANT": "0"
+    "SGLANG_H3_NPU_SWIGLU_QUANT": "0",
+    "SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK": "1"
   },
   "cases": [
     {
@@ -113,7 +114,8 @@
       "SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS": "0",
       "H3_PROMPT": "A curious raccoon explores a quiet forest in one continuous shot.",
       "H3_SEED": "1101",
-      "SGLANG_H3_NPU_SWIGLU_QUANT": "0"
+      "SGLANG_H3_NPU_SWIGLU_QUANT": "0",
+      "SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK": "1"
     },
     "updates": 4,
     "logical_calls": 4
@@ -221,6 +223,126 @@
       "TAEH3": "dependency and exact weights not established",
       "LiveVAE": "inference code and weights not released",
       "FastH3 Dense": "independent pinned Omni recipe only"
+    },
+    "expected_logical_calls": 8
+  },
+  "final_review": {
+    "status": "coding_frozen_device_validation_pending",
+    "phase6_reference_sha": "04e3fbec96f51a838f150e02e938ed2000635580",
+    "implementation_sha": "2d7b28b30e2352a33a2a46f863e187f6e63ef65c",
+    "host_checks_passed": 57,
+    "hardware_execution": false,
+    "container_reset_prefixes": [
+      "H3_",
+      "SGLANG_H3_",
+      "SGLANG_CACHE_DIT_",
+      "SGLANG_LORA"
+    ],
+    "container_reset_controls": [
+      "SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS",
+      "SGLANG_DIFFUSION_SYNC_STAGE_PROFILING",
+      "SGLANG_DIFFUSION_TORCH_PROFILER_DIR",
+      "SGLANG_PROFILE_RECORD_SHAPES",
+      "SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK",
+      "ASCEND_RT_VISIBLE_DEVICES"
+    ],
+    "require_clean_tracked_source": true,
+    "require_no_untracked_source_files": true,
+    "require_artifacts_outside_source": true,
+    "validation_replay_env": {
+      "SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK": "0"
+    },
+    "validation_replays_excluded_from_latency": true,
+    "exact_final_sha": "resolve the documentation freeze commit; compare to TASK05_DELIVERY.json",
+    "residual_blockers": [
+      "native 12 FPS not implemented",
+      "target traces and same-latent assets absent",
+      "NPU ABI/numerical/quality/HCCL/failure-recovery/HBM/E2E acceptance pending"
+    ],
+    "summary_statistics": [
+      "median_e2e_s",
+      "mean_e2e_s",
+      "max_e2e_s",
+      "n",
+      "samples_s"
+    ],
+    "static_python_files_checked": 19,
+    "launcher_heredocs_checked": 4,
+    "handoff_heredocs_checked": 2
+  },
+  "proposed_device_queue": [
+    {
+      "id": "phase6-native",
+      "source": "phase6_reference_sha",
+      "case": "native_control",
+      "gate": "existing verified FlashGen manifest/LightVAE; clean reference"
+    },
+    {
+      "id": "phase6-c1",
+      "source": "phase6_reference_sha",
+      "case": "c1",
+      "gate": "same checkpoint/topology; no rectangular tiles"
+    },
+    {
+      "id": "phase7-native",
+      "source": "delivered_final_sha",
+      "case": "native_control",
+      "gate": "matched source/flags/AV receipts"
+    },
+    {
+      "id": "phase7-c1",
+      "source": "delivered_final_sha",
+      "case": "c1",
+      "gate": "native control plus actual 4/8 counters"
+    },
+    {
+      "id": "precision-and-stall-diagnostics",
+      "source": "delivered_final_sha",
+      "case": "c1",
+      "diagnostic": true,
+      "gate": "same-latent assets and paired slow/normal traces; enabled NaN/isfinite checks"
+    },
+    {
+      "id": "failure-cancel-stability",
+      "source": "delivered_final_sha",
+      "case": "c1",
+      "gate": "same-server encoder failure and acknowledged DELETE recovery, then 10 warmed requests"
+    },
+    {
+      "id": "c1-ablations",
+      "source": "delivered_final_sha",
+      "case": "c1",
+      "gate": "one removal at a time after valid controls"
+    },
+    {
+      "id": "temporal-screens",
+      "source": "delivered_final_sha",
+      "cases": [
+        "c1-overlap05",
+        "three-fixed",
+        "three-shifted",
+        "three-glll"
+      ],
+      "gate": "standalone geometry/AV/multi-prompt quality before combination"
+    },
+    {
+      "id": "q3-screens",
+      "source": "delivered_final_sha",
+      "case": "selective_int8",
+      "gate": "fresh same-SHA Q0 per placement/lane; observed M/N/K; plain before fused"
+    },
+    {
+      "id": "vdn-independent",
+      "source": "delivered_final_sha",
+      "case": "ready_models",
+      "optional": true,
+      "gate": "existing materialized model; installed FIA and Cholesky/solve_triangular; 8 devices only"
+    },
+    {
+      "id": "best-final",
+      "source": "delivered_final_sha",
+      "case": "best accepted measured case",
+      "gate": "human multi-prompt/seed AV quality; 3 promising and 5 final warmed repeats; retain all slow successes"
     }
-  }
+  ]
 }

@@ -1,4 +1,10 @@
-# Phase 7 code state
+# Phase 7 coding freeze — device validation pending
+
+Final review completed in Task 05. Supported implementations are committed;
+12 FPS remains blocked. No hardware correctness, quality, memory fit, stall
+elimination or speedup is claimed. Final full freeze SHA is in the delivery
+receipt; the freeze commit contains this document. Historical stage notes below
+retain their validation limits. Use the final PHASE7_DEVICE_HANDOFF.md controls.
 
 Branch: `feat/minimax-h3-phase7-runtime`, based on frozen Phase 6
 `04e3fbec96f51a838f150e02e938ed2000635580`. Historical refs unchanged.
@@ -201,3 +207,66 @@ validate the NPU linear branch. No hardware runs, benchmarks, downloads,
 installation, model preparation or overnight launch. Phase 7's four bounded
 coding tasks have delivered their supported scope; native 12 FPS remains blocked,
 and all device acceptance gates remain open. No further feature expansion.
+
+## Task 05 — correction reserve and final integration review
+
+No new feature/model/kernel scope. Review covered the final diff from frozen
+Phase 6: precision islands and output error ordering, request-static metadata,
+2/3-window geometry and audio mapping, workspace stream/alias lifetime,
+quantized gate/up and BF16 tuple/TP contracts, independent VDN dispatch, source
+identity, environment isolation, error/cancellation recipes and delivery receipts.
+No unconditional synchronize, allocator purge/retention policy, new collective,
+checkpoint merge or overnight launch was added during this review.
+
+| Correction | Commit | Result |
+|---|---|---|
+| Producer schema defaults | `587358c457` | Reject non-default output dtype/rounding/activation-axis ABI before operator dispatch. |
+| Container experiment leakage and source/artifact identity | `5118606ef1` | Clear inherited controls and restore only explicitly forwarded literals; reject dirty/untracked Phase 7 checkouts and artifacts inside source. Regression uses a fake Docker process; no real container invoked. |
+| Forced disabled NaN validation | `a6d0de7d5b` | Existing flag can enable stage NaN checks for Phase 7 diagnostic replay; record setting and exclude enabled-check replays from timing. Legacy timing default remains unchanged for matched Phase 6 controls. Validators check NaNs; full isfinite/raw-media gates remain device work. |
+| Incomplete summary statistics | `2d7b28b30e` | Existing timing summaries now include mean, maximum and n alongside median; the actual summary expression passed a three-sample host check. |
+
+Final targeted validation: 57 host checks across the affected precision, audio
+failure ordering, window scheduler/geometry/blending/workspace, Q3/admission,
+producer schema/tuple/error routing, VDN routing/admission and launcher isolation
+paths. All passed. The launcher suite also checked omitted versus explicit
+controls, literal prompt forwarding without shell evaluation, artifact boundaries
+and NaN-validation timing exclusion. Static AST, scoped Ruff lint/format, Bash
+syntax, launcher/handoff Python heredocs, manifest and frozen ancestry checks
+are required and recorded in the final delivery receipt. No long/general suite,
+installation, hardware benchmark, model download or device run.
+
+Native/C1 controls stay separate from experimental temporal/INT8 and trained VDN
+lanes. The final host launcher can isolate launches into an unchanged Phase 6
+checkout as well as Phase 7. No server-side queue or historical ledger was edited.
+New handoff functions discard host case state as well as container defaults.
+
+Remaining blockers: paired normal/stalled target traces absent; same-latent
+capture/replay assets not provided here; restored NPU FP32 boundary/AV parity
+and numerical quality; target TorchNPU/CANN producer and FIA execution; HCCL and
+failure/cancel recovery, HBM and complete E2E; VDN eager Cholesky/solve_triangular
+support and trained-model quality. Native 12 FPS/timebase/interpolation remains
+unimplemented. Optional LightVAE INT8, further VAE/Eagle/FIR ports, decoder swaps,
+pi-H3 DWD on NPU and high-quality/cache work remain deferred or blocked. No
+unvalidated path was promoted by this freeze. See PHASE7_CASES.json's gated queue
+and PHASE7_READY_MODELS.md for independent model readiness and licenses.
+
+## Exact commit history through implementation freeze
+
+The documentation freeze commit follows this list; its exact SHA and the full
+including-freeze commit list are supplied in TASK05_DELIVERY.json.
+
+- `6af9939ebb66955c91e173d7c3795daab7150c46` — fix(h3): honor decoder precision islands on NPU autocast
+- `5665facf4cd9f4ce319127f9f77437bcc1f7739b` — fix(h3): share owner audio postprocessing failures after video decode
+- `6833e78daf66e87e7b3800aaddfff77c88136889` — docs(h3): record task one repairs and matched device handoff
+- `842c8611c7692b8f05576d7f21c389f8949a115b` — test(h3): verify owner postprocessing fails after video collectives
+- `56157d60a934c29eb83e83f4a7f7a345c5f19ca7` — feat(h3): add opt-in three-window fixed and shifted denoising
+- `8b0dda650697d704d04744a56c0f6bf191db043d` — docs(h3): hand off task two screens and explicit 12 FPS blockers
+- `42cdc9a61b4020360862e6f30fcfb09ef20078fe` — feat(h3): enable protected selective W8A8 and opt-in dense SwiGLU quantization
+- `3ecadfbb20f08e1c4a8fc422b4326381f9aecf72` — fix(h3): reject producer schemas with required omitted arguments
+- `6c38bda4d98fe49e6160471569f13f9cf388eefd` — docs(h3): hand off selective INT8 recipes and verified source ABI
+- `2a685477249daf8cfc1e39f5cc54e6408dcda26c` — feat(h3): adapt the independent VDN hybrid lane for Ascend
+- `5beaea4d548e4e9553ec397b870d9c438175d33b` — docs(h3): hand off independent VDN screen and ready-model triage
+- `587358c45730428a9ddb74df481c9d46a52ce7df` — fix(h3): reject incompatible producer output defaults
+- `5118606ef18ec7c5b265ae0ab398ab9db8822ba7` — fix(h3): isolate research launches from container experiment defaults
+- `a6d0de7d5b8815376656adc80a354bdef8131051` — fix(h3): allow recorded NaN validation replays outside timing aggregates
+- `2d7b28b30e2352a33a2a46f863e187f6e63ef65c` — fix(h3): include mean maximum and sample count in timing receipts
