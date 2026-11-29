@@ -375,6 +375,15 @@ class WindowPredictions:
             if self.workspace is not None
             else (None, None)
         )
+        if self.workspace is not None:
+            video_out, audio_out = buffers
+            _blend_three_into(videos, self.video_ramp, video_out)
+            _blend_three_into(
+                audios,
+                self.audio_ramp,
+                audio_out.view(channels, -1, audio.shape[-1]).transpose(0, 1),
+            )
+            return video_out, audio_out
         video_out = _blend(
             _blend(videos[0], videos[1], self.video_ramp[0]),
             videos[2],
@@ -421,6 +430,28 @@ class WindowWorkspace:
             self.key = key
             self.allocations += 2
         return self.buffers
+
+
+def _blend_three_into(values, ramps, out):
+    left, middle, right = values
+    first, second = (ramp.numel() for ramp in ramps)
+    seam0 = left.shape[0] - first
+    seam1 = left.shape[0] + middle.shape[0] - first - second
+    out[:seam0].copy_(left[:-first])
+    out[left.shape[0] : seam1].copy_(middle[first:-second])
+    out[seam1 + second :].copy_(right[second:])
+    # Only disjoint seams need FP32 temporaries; preserve the nested lerp operands.
+    for start, count, a, b, ramp in (
+        (seam0, first, left[-first:], middle[:first], ramps[0]),
+        (seam1, second, middle[-second:], right[:second], ramps[1]),
+    ):
+        torch.lerp(
+            a.float(),
+            b.float(),
+            ramp.reshape(count, *([1] * (out.ndim - 1))),
+            out=out[start : start + count],
+        )
+    return out
 
 
 def _blend(left, right, ramp, *, out=None):

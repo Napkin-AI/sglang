@@ -778,3 +778,56 @@ def test_three_window_blend_preserves_weights_and_audio_channels(
             assert previous is None or previous == pointers
             previous = pointers
     assert calls == 12
+
+
+@pytest.mark.parametrize("offset", [-5, 0, 5])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_three_window_workspace_matches_nested_reference(offset, dtype):
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.windowing import (
+        prepare_windows,
+    )
+
+    packed = minimax_h3_packed_sequence(
+        text_len=3,
+        latent_t=107,
+        latent_h=4,
+        latent_w=4,
+        audio_t=603,
+        include_keyframe_cond=False,
+    )
+    kwargs = dict(
+        latent_shape=(107, 4, 4),
+        audio_t=603,
+        sigmas={name: [1.0, 0.75, 0.5, 0.25, 0.0] for name in ("video", "audio")},
+        overlap=0.05,
+        offset=offset,
+        device=torch.device("cpu"),
+        window_count=3,
+    )
+    args = (packed, packed["token_tags"], torch.zeros(3, 8))
+    reference = prepare_windows(*args, **kwargs)
+    candidate = prepare_windows(*args, **kwargs, reuse_workspace=True)
+    assert candidate.ranges == reference.ranges
+    if offset:
+        assert len({stop - start for start, stop, _, _ in candidate.ranges}) > 1
+    generator = torch.Generator().manual_seed(71)
+    video, audio = torch.zeros(428, 96), torch.zeros(1206, 32)
+    pointers = None
+    for _ in range(3):
+        outputs = [
+            (
+                torch.randn(
+                    window.video.stop - window.video.start, 96, generator=generator
+                ).to(dtype),
+                torch.randn(window.audio.numel(), 32, generator=generator).to(dtype),
+            )
+            for window in reference.windows
+        ]
+        expected = reference._fuse_three(outputs, video, audio, None)
+        actual = candidate._fuse_three(outputs, video, audio, None)
+        for value, target in zip(actual, expected):
+            assert torch.equal(value, target)
+        current = tuple(value.data_ptr() for value in actual)
+        assert pointers is None or pointers == current
+        pointers = current
+    assert candidate.workspace.allocations == 2
