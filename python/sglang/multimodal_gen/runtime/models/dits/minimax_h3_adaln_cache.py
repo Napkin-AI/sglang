@@ -639,12 +639,13 @@ class MiniMaxH3AdalnCache(nn.Module):
             slots = []
             for key, timesteps in missing.items():
                 slot = pending_slots[key]
-                adaln_input = embed(timesteps.to(device))
+                device_timesteps = timesteps.to(device)
+                adaln_input = embed(device_timesteps)
                 if self.precision == "fp32":
                     # Compute the projections in fp32 once; the slab stays bf16.
                     adaln_input = adaln_input.float()
                 slots.append((slot, timesteps.numel(), adaln_input))
-                self.plan_timesteps[slot, : timesteps.numel()] = timesteps.to(device)
+                self.plan_timesteps[slot, : timesteps.numel()] = device_timesteps
 
             # adaln_proj is a ColumnParallelLinear: each rank owns a slice of the
             # output features and all-gathers afterwards. The rebuild has to do the

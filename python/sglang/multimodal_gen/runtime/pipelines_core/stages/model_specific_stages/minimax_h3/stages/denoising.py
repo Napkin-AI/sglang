@@ -1133,6 +1133,8 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             offset=offset,
                             cosine=seam_policy == "cosine",
                             anchors=seam_policy == "context",
+                            reuse_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE")
+                            == "1",
                         )
                         for window in plan.windows:
                             bits = tuple(entry.fp32_bits for entry in window.timesteps)
@@ -1368,6 +1370,15 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     renoise_generator=renoise_generator,
                 )
                 if mode is not None or os.getenv("SGLANG_H3_LOG_DENOISE") == "1":
+                    logger.info(
+                        "H3 denoise execution request=%s rank=%d scheduler_updates=%d dit_evaluations=%d",
+                        batch.request_id,
+                        get_world_rank(),
+                        updates,
+                        evaluations,
+                        main_process_only=False,
+                        local_main_process_only=False,
+                    )
                     if get_world_rank() == 0:
                         logger.info(
                             "H3 denoise mode=%s scheduler_updates=%d dit_evaluations=%d "
@@ -1392,6 +1403,23 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             else [],
                             sigmas_video,
                             ctx.sigmas["audio"],
+                        )
+                if windows is not None and get_world_rank() == 0:
+                    workspaces = [
+                        plan.workspace
+                        for plan in plans.values()
+                        if plan.workspace is not None
+                    ]
+                    if workspaces:
+                        logger.info(
+                            "H3 window workspace request=%s allocations=%d logical_bytes=%d",
+                            batch.request_id,
+                            sum(workspace.allocations for workspace in workspaces),
+                            sum(
+                                t.numel() * t.element_size()
+                                for workspace in workspaces
+                                for t in workspace.buffers or ()
+                            ),
                         )
                 if count_blocks and get_world_rank() == 0:
                     logger.info(
