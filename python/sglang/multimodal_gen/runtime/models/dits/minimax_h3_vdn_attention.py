@@ -434,6 +434,10 @@ def _vdn_ulysses_hybrid_core(
     sp_group = get_sp_group()
     process_group = sp_group.ulysses_group
     ulysses_ws, ulysses_rank = get_ulysses_ctx()
+    if q.device.type == "npu" and q.shape[1] % ulysses_ws:
+        raise ValueError(
+            "VDN-H3 NPU Ulysses requires divisible head shards; Laser padding does not apply"
+        )
     local_rows, head_dim = x.shape[0], q.shape[2]
     local_heads = q.shape[1] // ulysses_ws
     seq_len = local_rows * ulysses_ws
@@ -516,14 +520,20 @@ def _vdn_ulysses_hybrid_core(
     # the linear readout and its a2a run on the side stream while FA4 (issued
     # first) holds the current one; both read the exchanged q/k/v, frame sums and
     # gate, so the side stream waits for them and the current stream joins before the merge
-    main_stream = torch.cuda.current_stream(q.device)
-    side_stream = _linear_branch_stream(q.device)
-    side_stream.wait_stream(main_stream)
-    softmax_out = softmax()
-    softmax_work, softmax_recv = a2a_back(softmax_out, role="vdn_out0")
-    with torch.cuda.stream(side_stream):
+    if q.device.type == "npu":
+        # Keep both return collectives ordered on the NPU's current stream.
+        softmax_out = softmax()
+        softmax_work, softmax_recv = a2a_back(softmax_out, role="vdn_out0")
         linear_work, linear_recv = a2a_back(linear_branch(), role="vdn_out1")
-    main_stream.wait_stream(side_stream)
+    else:
+        main_stream = torch.cuda.current_stream(q.device)
+        side_stream = _linear_branch_stream(q.device)
+        side_stream.wait_stream(main_stream)
+        softmax_out = softmax()
+        softmax_work, softmax_recv = a2a_back(softmax_out, role="vdn_out0")
+        with torch.cuda.stream(side_stream):
+            linear_work, linear_recv = a2a_back(linear_branch(), role="vdn_out1")
+        main_stream.wait_stream(side_stream)
     softmax_work.wait()
     linear_work.wait()
     merged_softmax = _vdn_merge_heads(softmax_recv)

@@ -285,3 +285,126 @@ def test_metadata_layout_mismatch_is_rejected() -> None:
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+def test_npu_hybrid_varlen_routes_to_fia_and_preserves_output(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from sglang.multimodal_gen.runtime.layers.attention.backends import (
+        ascend_fa,
+        hybrid_window_attn_h3 as hybrid,
+    )
+
+    query = SimpleNamespace(device=SimpleNamespace(type="npu"))
+    key, value = object(), object()
+    boundaries = torch.tensor([0, 2], dtype=torch.int32)
+    expected, output = torch.ones(2, 1, 64), torch.empty(2, 1, 64)
+    fia = Mock(return_value=expected)
+    monkeypatch.setattr(ascend_fa, "fused_infer_attention_varlen", fia)
+    monkeypatch.setattr(
+        hybrid,
+        "flash_attn_varlen_func",
+        Mock(side_effect=AssertionError("CUDA dispatch")),
+    )
+    result = hybrid._fa_varlen(
+        query,
+        key,
+        value,
+        cu_q=boundaries,
+        cu_k=boundaries,
+        max_q=2,
+        max_k=2,
+        scale=0.125,
+        out=output,
+    )
+    assert result is output and torch.equal(result, expected)
+    fia.assert_called_once_with(
+        query, key, value, boundaries, boundaries, softmax_scale=0.125
+    )
+    fia.side_effect = RuntimeError("FIA failure")
+    with pytest.raises(RuntimeError, match="FIA failure"):
+        hybrid._fa_varlen(
+            query,
+            key,
+            value,
+            cu_q=boundaries,
+            cu_k=boundaries,
+            max_q=2,
+            max_k=2,
+            scale=0.125,
+        )
+
+
+def test_npu_hybrid_resolves_actual_backend_and_dense_refiner(monkeypatch):
+    from unittest.mock import Mock
+    from sglang.multimodal_gen.runtime.layers.attention.backends import (
+        ascend_fa,
+        hybrid_window_attn_h3 as hybrid,
+    )
+    from sglang.multimodal_gen.runtime.platforms import AttentionBackendEnum
+    from sglang.multimodal_gen.runtime.platforms.npu import NPUPlatformBase
+
+    monkeypatch.setattr(hybrid.current_platform, "is_npu", lambda: True)
+    dense = Mock()
+    factory = Mock(return_value=dense)
+    monkeypatch.setattr(ascend_fa, "AscendFAImpl", factory)
+    impl = hybrid.HybridWindowAttentionH3Impl(
+        4, 128, False, 0.125, prefix="token_refiner.blocks.0.attn"
+    )
+    assert impl._dense_fallback is dense
+    assert NPUPlatformBase.get_attn_backend_cls_str(
+        AttentionBackendEnum.HYBRID_WINDOW_ATTN_H3, 128, torch.bfloat16
+    ).endswith("HybridWindowAttentionH3Backend")
+
+
+@pytest.mark.parametrize(
+    "quantization,components",
+    [("w8a8_int", {}), ("fp8", {}), (None, {"transformer": "mxfp8"})],
+)
+def test_npu_vdn_rejects_quantized_components(monkeypatch, quantization, components):
+    from types import SimpleNamespace
+    from sglang.multimodal_gen.configs.pipeline_configs.minimax_h3_vdn import (
+        VDNH3PipelineConfig,
+    )
+
+    monkeypatch.setattr(current_platform, "is_npu", lambda: True)
+    with pytest.raises(ValueError, match="BF16 DiT with unquantized"):
+        VDNH3PipelineConfig().validate_server_args(
+            SimpleNamespace(
+                model_variant=None,
+                quantization=quantization,
+                component_quantizations=components,
+            )
+        )
+
+
+def test_npu_vdn_rejects_indivisible_heads_before_collectives(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from sglang.multimodal_gen.runtime.distributed import parallel_state
+    from sglang.multimodal_gen.runtime.models.dits import (
+        minimax_h3_vdn_attention as vdn,
+    )
+
+    monkeypatch.setattr(
+        parallel_state, "get_sp_group", lambda: SimpleNamespace(ulysses_group=object())
+    )
+    monkeypatch.setattr(vdn, "get_ulysses_ctx", lambda: (8, 0))
+    exchange = Mock(side_effect=AssertionError("collective launched"))
+    monkeypatch.setattr(vdn, "_vdn_a2a_rows_to_heads", exchange)
+    query = SimpleNamespace(device=SimpleNamespace(type="npu"), shape=(2, 28, 128))
+    meta = SimpleNamespace(layout=object(), rope_cache_full=object())
+    with pytest.raises(ValueError, match="divisible head shards"):
+        vdn._vdn_ulysses_hybrid_core(
+            None,
+            meta,
+            torch.zeros(2, 4),
+            query,
+            query,
+            query,
+            softmax_gate=None,
+            beta=None,
+            gate_hidden=None,
+            softmax=None,
+        )
+    exchange.assert_not_called()

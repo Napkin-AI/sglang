@@ -38,6 +38,16 @@ class VDNH3PipelineConfig(MiniMaxH3PipelineConfig):
                 "use MiniMaxAI/MiniMax-H3 --model-variant ref2va."
             )
         quantization = (server_args.quantization or "").lower()
+        if current_platform.is_npu() and any(
+            str(value or "").lower() not in ("", "none", "bf16")
+            for value in (
+                server_args.quantization,
+                *(server_args.component_quantizations or {}).values(),
+            )
+        ):
+            raise ValueError(
+                "The experimental VDN-H3 NPU lane requires a BF16 DiT with unquantized components"
+            )
         if quantization in ("none", "bf16"):
             server_args.quantization = None
         elif (
