@@ -765,6 +765,13 @@ class MiniMaxH3DecodingStage(DecodingStage):
                             selected_video_vae,
                             quality_allows(batch.sampling_params.quality, "lossless"),
                         ),
+                        selected_video_vae.use_npu_tile_geometry(
+                            visual_decode_latent,
+                            enabled=quality_allows(
+                                batch.sampling_params.quality, "lossless"
+                            ),
+                            request_id=batch.request_id,
+                        ),
                         _lighten_tile_groups(
                             selected_video_vae, *self._audio_tile_plan(overlap_audio)
                         ),

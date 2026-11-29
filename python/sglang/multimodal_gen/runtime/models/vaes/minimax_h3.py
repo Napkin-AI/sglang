@@ -1,12 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
-import torch
+import json
+import os
+from contextlib import contextmanager
 
+import torch
 from sglang.multimodal_gen.configs.models.vaes.minimax_h3_audio import (
     MiniMaxH3AudioVAEConfig,
 )
 from sglang.multimodal_gen.configs.models.vaes.minimax_h3_video import (
     MiniMaxH3VideoVAEConfig,
+)
+from sglang.multimodal_gen.runtime.distributed import (
+    get_decode_parallel_group_coordinator,
+    get_world_rank,
+    model_parallel_is_initialized,
 )
 from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload import (
     LayerwiseOffloadableModuleMixin,
@@ -90,6 +98,45 @@ class MiniMaxH3VideoVAE(AutoencoderKLLegacy, LayerwiseOffloadableModuleMixin):
         # CUDA/ROCm register this gate in their fast-path installer. NPU only
         # opts into batching, without installing those platforms' fused ops.
         self._sgl_gate = VaeFastPathGate()
+        self._npu_tile_shape = None
+        self.decoder_tile_shape = None
+        self._p02_receipt = None
+        geometry = os.getenv("SGLANG_H3_VAE_TILE_SHAPE")
+        if geometry is not None:
+            if (
+                not current_platform.is_npu()
+                or arch.vit_decoder_2d
+                or not use_tiled_decode
+            ):
+                raise ValueError(
+                    "Experimental tile geometry requires NPU tiled video decode"
+                )
+            shapes = {
+                "256x256": (256, 256),
+                "256x320": (256, 320),
+                "320x320": (320, 320),
+            }
+            if (
+                geometry not in shapes
+                or self.vae_ratio != 16
+                or self.decoder_tile_size != 256
+                or self.decoder_tile_overlap_min != 64
+            ):
+                raise ValueError(
+                    "NPU tile geometry requires 256x256, 256x320 or 320x320, stride 16 and the native 256/64 tiling contract"
+                )
+            self._npu_tile_min_free = int(
+                os.getenv("SGLANG_H3_VAE_TILE_MIN_FREE_BYTES", "0")
+            )
+            if (
+                self._npu_tile_min_free < 0
+                or geometry != "256x256"
+                and self._npu_tile_min_free == 0
+            ):
+                raise ValueError(
+                    "Set SGLANG_H3_VAE_TILE_MIN_FREE_BYTES to an explicit device-memory admission budget"
+                )
+            self._npu_tile_shape = shapes[geometry]
         if current_platform.is_npu():
             self.decoder_tile_batch = (
                 min(config.decoder_tile_batch, 2) if config.decoder_tile_batch else 2
@@ -104,6 +151,59 @@ class MiniMaxH3VideoVAE(AutoencoderKLLegacy, LayerwiseOffloadableModuleMixin):
 
     def prepare_decoder_autocast_weights(self, dtype) -> int:
         return self.decoder.prepare_autocast_linear_weights(dtype)
+
+    @contextmanager
+    def use_npu_tile_geometry(self, latent, *, enabled, request_id):
+        if self._npu_tile_shape is None:
+            yield
+            return
+        shape = (self.decoder_tile_size, self.decoder_tile_size)
+        fallback = None if self._npu_tile_shape == shape else "quality_exact"
+        free = None
+        if enabled and self._npu_tile_shape != shape:
+            try:
+                free = int(
+                    torch.get_device_module(latent.device).mem_get_info(
+                        latent.device.index
+                    )[0]
+                )
+            except Exception:
+                free = 0
+            if model_parallel_is_initialized():
+                available = torch.tensor(free, dtype=torch.int64, device=latent.device)
+                free = int(
+                    get_decode_parallel_group_coordinator()
+                    .all_reduce(available, op=torch.distributed.ReduceOp.MIN)
+                    .item()
+                )
+            if free >= self._npu_tile_min_free:
+                shape, fallback = self._npu_tile_shape, None
+            else:
+                fallback = "memory_admission"
+        receipt = dict(
+            schema="h3.vae_execution.v1",
+            request_id=request_id,
+            rank=get_world_rank() if model_parallel_is_initialized() else 0,
+            requested_tile_shape=self._npu_tile_shape,
+            effective_tile_shape=shape,
+            min_free_bytes=free,
+            required_free_bytes=self._npu_tile_min_free,
+            fallback_reason=fallback,
+            windows=[],
+            dropped_windows=0,
+        )
+        previous = self.decoder_tile_shape, self._p02_receipt
+        self.decoder_tile_shape, self._p02_receipt = shape, receipt
+        try:
+            yield
+        finally:
+            self.decoder_tile_shape, self._p02_receipt = previous
+            logger.info(
+                "H3 VAE execution %s",
+                json.dumps(receipt),
+                main_process_only=False,
+                local_main_process_only=False,
+            )
 
 
 class MiniMaxH3ImageVAE(MiniMaxH3VideoVAE):

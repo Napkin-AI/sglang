@@ -20,6 +20,7 @@ if [[ ${1:-} != --inside ]]; then
         H3_SP_SIZE H3_RING_SIZE SGLANG_H3_LASER_SP8_PAD_HEADS \
         H3_ADALN_ONLINE H3_SEAM_POLICY \
         H3_SOURCE_SHA H3_SOURCE_ROOT H3_LAUNCHER SGLANG_H3_WINDOW_WORKSPACE \
+        SGLANG_H3_VAE_TILE_SHAPE SGLANG_H3_VAE_TILE_MIN_FREE_BYTES SGLANG_H3_NPU_FRAME_TRANSFER \
         SGLANG_DIFFUSION_SYNC_STAGE_PROFILING SGLANG_H3_ATTN_DISPATCH_LOG SGLANG_H3_ADALN_MEMO_STATS SGLANG_H3_SELECTIVE_FFN_LOG \
         H3_QUANT_CASE H3_QUANT_REFERENCE H3_QUANT_ALLOWLIST H3_QUANT_CAPTURE H3_QUANT_REPLAY \
         H3_SERVE_ONLY H3_BIND_HOST H3_LASER_CROP_BEFORE_CAST H3_WINDOW_PARITY H3_GLOBAL_STEPS H3_PROMPT H3_SEED H3_REPEATS H3_PROFILE H3_PIN_CPU_MEMORY H3_NUM_GPUS H3_STARTUP_TIMEOUT H3_REQUEST_TIMEOUT \
@@ -493,6 +494,10 @@ comparison = dict(
     tracked_dirty=bool(git_state["diff"]),
     visible_devices=[int(device) for device in os.environ["ASCEND_RT_VISIBLE_DEVICES"].split(",")],
     window_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE", "0"),
+    vae_tile_shape=os.getenv("SGLANG_H3_VAE_TILE_SHAPE"),
+    vae_tile_quality_pending=os.getenv("SGLANG_H3_VAE_TILE_SHAPE") not in (None, "256x256"),
+    vae_tile_min_free_bytes=os.getenv("SGLANG_H3_VAE_TILE_MIN_FREE_BYTES"),
+    npu_frame_transfer=os.getenv("SGLANG_H3_NPU_FRAME_TRANSFER", "0"),
     adaln_memo=os.getenv("SGLANG_H3_NPU_ADALN_MEMO", "default"),
     adaln_online=os.getenv("H3_ADALN_ONLINE", "false"),
     seam_policy=os.environ["SGLANG_H3_SEAM_POLICY"],

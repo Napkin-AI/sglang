@@ -15,7 +15,6 @@ from diffusers.loaders.single_file_model import FromOriginalModelMixin
 from diffusers.models import ModelMixin
 from diffusers.utils import logging
 from PIL import Image
-
 from sglang.kernels.ops.diffusion import (
     can_use_minimax_h3_vae_temporal_blend_write,
     minimax_h3_vae_temporal_blend_write,
@@ -246,8 +245,11 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
         else:
             self.processor = VAEProcessor(**processor_kwargs)
 
-    def split_tiles(self, input_len, is_decoder=False):
+    def split_tiles(self, input_len, is_decoder=False, axis=0):
         tile_size = self.decoder_tile_size if is_decoder else self.tile_size
+        shape = getattr(self, "decoder_tile_shape", None)
+        if is_decoder and shape is not None:
+            tile_size = shape[axis]
         tile_overlap_min = (
             self.decoder_tile_overlap_min if is_decoder else self.tile_overlap_min
         )
@@ -511,7 +513,7 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
             z.shape[-1] * self.vae_ratio,
         )
         y_idx, y_len, y_overlap = self.split_tiles(height, True)
-        x_idx, x_len, x_overlap = self.split_tiles(width, True)
+        x_idx, x_len, x_overlap = self.split_tiles(width, True, axis=1)
 
         i_max, j_max = len(y_idx), len(x_idx)
         num_tiles = i_max * j_max
@@ -533,6 +535,25 @@ class AutoencoderKL(ModelMixin, ConfigMixin, FromOriginalModelMixin):
 
         owners = self._decode_tile_owners(num_tiles, tile_world_size)
         tile_batch, _ = self._batch_caps()
+        receipt = getattr(self, "_p02_receipt", None)
+        if receipt is not None:
+            if len(receipt["windows"]) < 128:
+                receipt["windows"].append(
+                    dict(
+                        latent_shape=list(z.shape),
+                        tile_shape=[y_len[0], x_len[0]],
+                        tile_count=num_tiles,
+                        decoded_pixel_area=sum(y_len) * sum(x_len),
+                        overlap_y=y_overlap,
+                        overlap_x=x_overlap,
+                        owners=owners,
+                        tile_rank=tile_rank,
+                        tile_world_size=tile_world_size,
+                        effective_batch=tile_batch,
+                    )
+                )
+            else:
+                receipt["dropped_windows"] += 1
         if self.training and self.decoder.mask_enabled:
             tile_batch = 1
         decoded_tasks = self._run_tile_tasks(
