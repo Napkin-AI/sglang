@@ -105,20 +105,52 @@ def main():
     parser.add_argument("placement")
     parser.add_argument("source")
     parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--projections",
+        nargs="+",
+        choices=("mlp.fc1", "mlp.fc2", "attn.qkv_proj", "attn.out_proj"),
+        help="Build Q3 from whole middle-block projections in the matching Q0 map",
+    )
+    parser.add_argument("--allowlist-only", action="store_true")
     args = parser.parse_args()
     try:
         reference = os.getenv("H3_QUANT_REFERENCE")
         allowlist = os.getenv("H3_QUANT_ALLOWLIST")
+        reference = json.loads(Path(reference).read_text()) if reference else None
+        allowlist = json.loads(Path(allowlist).read_text()) if allowlist else None
+        if args.projections:
+            if args.case != "Q3" or allowlist is not None:
+                raise ValueError(
+                    "Projection recipes require Q3 without H3_QUANT_ALLOWLIST"
+                )
+            # Reuse the complete Q0 inventory/identity checks and edge policy.
+            candidates = [
+                path
+                for group in ("Q2", "Q4")
+                for path in selection(
+                    group, args.checkpoint, args.placement, args.source, reference
+                )["selected"]
+            ]
+            allowlist = sorted(
+                path for path in candidates if path.split(".", 2)[2] in args.projections
+            )
+        if args.allowlist_only and args.case != "Q3":
+            raise ValueError("--allowlist-only requires Q3")
         resolved = selection(
             args.case,
             args.checkpoint,
             args.placement,
             args.source,
-            json.loads(Path(reference).read_text()) if reference else None,
-            json.loads(Path(allowlist).read_text()) if allowlist else None,
+            reference,
+            allowlist,
         )
         resolved["case"] = args.case
-        args.output.write_text(json.dumps(resolved, indent=2) + "\n")
+        args.output.write_text(
+            json.dumps(
+                resolved["selected"] if args.allowlist_only else resolved, indent=2
+            )
+            + "\n"
+        )
         print(resolved["method"])
         print("\n".join(resolved["exclusions"]))
     except (ValueError, KeyError, TypeError, OSError) as error:

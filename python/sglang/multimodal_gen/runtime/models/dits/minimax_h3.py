@@ -1913,6 +1913,18 @@ class MiniMaxH3MLP(nn.Module):
             quant_config.get_name() == "gguf"
         )
         self._npu_swiglu = SiluAndMul() if current_platform.is_npu() else None
+        self._npu_w8a8_swiglu = None
+        if (
+            current_platform.is_npu()
+            and prefix.startswith("blocks.")
+            and os.getenv("SGLANG_H3_NPU_SWIGLU_QUANT") == "1"
+        ):
+            from sglang.multimodal_gen.runtime.layers.quantization.w8a8_int_npu import (
+                NPUOnlineW8A8DiffusionLinearMethod,
+            )
+
+            if isinstance(self.fc2.quant_method, NPUOnlineW8A8DiffusionLinearMethod):
+                self._npu_w8a8_swiglu = self.fc2.quant_method
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if not isinstance(x, tuple) and x.device.type == "mps":
@@ -1939,6 +1951,11 @@ class MiniMaxH3MLP(nn.Module):
             )
         with profile_scope:
             hidden, _ = self.fc1(x)
+        if self._npu_w8a8_swiglu is not None:
+            quantized = self._npu_w8a8_swiglu.quantize_swiglu(self.fc2, hidden)
+            if quantized is not None:
+                out, _ = self.fc2(quantized)
+                return out
         if _accepts_mxfp8_input(self.fc2) and can_use_silu_mul_mxfp8(hidden):
             out, _ = self.fc2(silu_mul_mxfp8(hidden))
             return out
@@ -2570,6 +2587,60 @@ class MiniMaxH3FinalLayer(nn.Module):
         return self._project(h)
 
 
+def _validate_adaln_quantization(quant_config, arch, *, cache_path, weight_files):
+    if quant_config is None or (cache_path is None and weight_files is None):
+        return
+    if cache_path is None:
+        name = quant_config.get_name()
+        if name in ("fp8", "mxfp8") and not getattr(
+            quant_config, "is_checkpoint_fp8_serialized", True
+        ):
+            return
+        if name == "w8a8_int" and weight_files:
+            from sglang.multimodal_gen.runtime.layers.quantization.w8a8_int_npu import (
+                NPUOnlineW8A8DiffusionConfig,
+            )
+
+            if isinstance(quant_config, NPUOnlineW8A8DiffusionConfig):
+                # AdaLN modules are omitted: their protection must be explicit,
+                # using the same selector as resident linear construction.
+                protected = {
+                    "token_refiner",
+                    "final_layer",
+                    "condition_proj",
+                    "adaln_proj",
+                }
+                if not protected.issubset(quant_config.ignored_layers):
+                    raise ValueError(
+                        "Online AdaLN W8A8 requires explicit floating protected projections"
+                    )
+                edge = math.ceil(arch.num_layers / 10)
+                selected = []
+                for index in range(arch.num_layers):
+                    for projection in (
+                        "mlp.fc1",
+                        "mlp.fc2",
+                        "attn.qkv_proj",
+                        "attn.out_proj",
+                    ):
+                        prefix = f"blocks.{index}.{projection}"
+                        if not quant_config.is_layer_skipped(prefix):
+                            if not edge <= index < arch.num_layers - edge:
+                                raise ValueError(
+                                    "Online AdaLN W8A8 requires floating edge blocks"
+                                )
+                            selected.append(prefix)
+                if not selected:
+                    raise ValueError(
+                        "Online AdaLN W8A8 needs selected middle-block projections"
+                    )
+                return
+    raise ValueError(
+        "MiniMax H3 AdaLN cache requires unquantized weights, online FP8, or "
+        "protected middle-block online W8A8 rebuilt from native checkpoint weights"
+    )
+
+
 def _reject_adaln_lora(names: list[str]) -> None:
     """Reject LoRA names touching adaln_proj; callers gate on cache mode.
 
@@ -3199,19 +3270,12 @@ class MiniMaxH3DiTModel(SpectrumMixin, BaseDiT, LayerwiseOffloadableModuleMixin)
     ) -> None:
         super().__init__(config=config, hf_config=hf_config)
         arch = self.config
-        if (
-            (adaln_cache_path is not None or adaln_weight_files is not None)
-            and quant_config is not None
-            and not (
-                adaln_cache_path is None
-                and quant_config.get_name() in ("fp8", "mxfp8")
-                and not getattr(quant_config, "is_checkpoint_fp8_serialized", True)
-            )
-        ):
-            raise ValueError(
-                "MiniMax H3 AdaLN cache requires unquantized weights or online "
-                "FP8 with AdaLN rebuilt from native checkpoint weights"
-            )
+        _validate_adaln_quantization(
+            quant_config,
+            arch,
+            cache_path=adaln_cache_path,
+            weight_files=adaln_weight_files,
+        )
         if arch.adaln_curve_grid is not None and (
             adaln_cache_path is not None or adaln_weight_files is not None
         ):

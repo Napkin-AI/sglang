@@ -993,6 +993,15 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             num_steps = len(sigmas_video) - 1
             evaluations = 0
             updates = 0
+            producer_counts = {}
+            if os.getenv("SGLANG_H3_NPU_SWIGLU_QUANT") == "1":
+                for layer in model.modules():
+                    method = getattr(layer, "quant_method", None)
+                    prefix = getattr(layer, "prefix", "")
+                    if prefix.endswith(".mlp.fc2") and hasattr(
+                        method, "swiglu_quant_calls"
+                    ):
+                        producer_counts[prefix] = (method, method.swiglu_quant_calls)
 
             block_counts = []
             count_blocks = count_blocks and not batch.is_warmup
@@ -1436,6 +1445,18 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     renoise_generator=renoise_generator,
                 )
                 if mode is not None or os.getenv("SGLANG_H3_LOG_DENOISE") == "1":
+                    if producer_counts:
+                        logger.info(
+                            "H3 W8A8 producer request=%s rank=%d operator=npu_dequant_swiglu_quant dispatches=%s",
+                            batch.request_id,
+                            get_world_rank(),
+                            {
+                                prefix: method.swiglu_quant_calls - before
+                                for prefix, (method, before) in producer_counts.items()
+                            },
+                            main_process_only=False,
+                            local_main_process_only=False,
+                        )
                     logger.info(
                         "H3 denoise execution request=%s rank=%d scheduler_updates=%d dit_evaluations=%d",
                         batch.request_id,

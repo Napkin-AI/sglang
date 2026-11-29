@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any, Optional
 
 import torch
@@ -18,7 +19,48 @@ from sglang.multimodal_gen.runtime.utils.weight_attrs import set_weight_attrs
 from sglang.srt.hardware_backend.npu.quantization.linear_method_npu import (
     NPUW8A8Int8DynamicLinearMethod,
 )
+from sglang.srt.hardware_backend.npu.utils import NPUACLFormat
 from sglang.srt.layers.quantization.utils import _module_path_match, is_layer_skipped
+
+
+@lru_cache(maxsize=1)
+def _dense_swiglu_quant_op():
+    packet = getattr(torch.ops.npu, "npu_dequant_swiglu_quant", None)
+    op = getattr(packet, "default", None)
+    if op is None:
+        return None
+    arguments = {argument.name: argument for argument in op._schema.arguments}
+    if "x" not in arguments or str(arguments["x"].type) != "Tensor":
+        return None
+    optional_tensors = (
+        "weight_scale",
+        "activation_scale",
+        "bias",
+        "quant_scale",
+        "quant_offset",
+        "group_index",
+    )
+    if not all(
+        name in arguments
+        and arguments[name].default_value is None
+        and str(arguments[name].type) == "Optional[Tensor]"
+        for name in optional_tensors
+    ):
+        return None
+    if not all(
+        name in arguments and str(arguments[name].type) == dtype
+        for name, dtype in (
+            ("activate_left", "bool"),
+            ("quant_mode", "int"),
+            ("swiglu_mode", "int"),
+        )
+    ):
+        return None
+    if len(op._schema.returns) != 2 or any(
+        str(result.type) != "Tensor" for result in op._schema.returns
+    ):
+        return None
+    return op
 
 
 class NPUOnlineW8A8DiffusionConfig(QuantizationConfig):
@@ -57,18 +99,21 @@ class NPUOnlineW8A8DiffusionConfig(QuantizationConfig):
             ignored_layers=cls.get_from_keys_or(config, ["ignored_layers"], None)
         )
 
-    def get_quant_method(
-        self, layer: torch.nn.Module, prefix: str
-    ) -> Optional[QuantizeMethodBase]:
-        if not isinstance(layer, LinearBase):
-            return None
-        if any(
+    def is_layer_skipped(self, prefix: str) -> bool:
+        return any(
             _module_path_match(ignored, prefix) for ignored in self.ignored_layers
         ) or is_layer_skipped(
             prefix,
             self.ignored_layers,
             fused_mapping=self.packed_modules_mapping,
-        ):
+        )
+
+    def get_quant_method(
+        self, layer: torch.nn.Module, prefix: str
+    ) -> Optional[QuantizeMethodBase]:
+        if not isinstance(layer, LinearBase):
+            return None
+        if self.is_layer_skipped(prefix):
             from sglang.multimodal_gen.runtime.layers.linear import (
                 UnquantizedLinearMethod,
             )
@@ -88,6 +133,46 @@ class NPUOnlineW8A8DiffusionLinearMethod(LinearMethodBase):
     def __init__(self, quant_config: NPUOnlineW8A8DiffusionConfig) -> None:
         self.quant_config = quant_config
         self.kernel = NPUW8A8Int8DynamicLinearMethod(online_weights=True)
+        self.swiglu_quant_calls = 0
+
+    def quantize_swiglu(self, layer: torch.nn.Module, x: torch.Tensor):
+        if (
+            x.device.type != "npu"
+            or x.dtype != torch.bfloat16
+            or x.ndim != 2
+            or not x.is_contiguous()
+            or not x.shape[0]
+            or torch.is_grad_enabled()
+            or torch.compiler.is_compiling()
+            or layer.params_dtype != torch.bfloat16
+            or not getattr(layer, "input_is_parallel", False)
+            or layer.weight.dtype != torch.int8
+            or x.shape[1] != 2 * layer.weight.shape[0]
+            or layer.weight.shape[0] % 64
+            or layer.bias is not None
+        ):
+            return None
+        op = _dense_swiglu_quant_op()
+        if op is None:
+            return None
+        import torch_npu
+
+        if torch_npu.get_npu_format(x) != int(NPUACLFormat.ACL_FORMAT_ND):
+            return None
+        # Ascend/op-plugin 5760de6: dense BF16, no dequant/smoothing/grouping;
+        # standard left activation matches H3's [gate, up] shard order.
+        quantized, scale = op(x, activate_left=True, quant_mode=1, swiglu_mode=0)
+        if (
+            quantized.dtype != torch.int8
+            or quantized.shape != (x.shape[0], x.shape[1] // 2)
+            or scale.dtype != torch.float32
+            or scale.shape != (x.shape[0],)
+            or quantized.device != x.device
+            or scale.device != x.device
+        ):
+            raise RuntimeError("Unexpected dense SwiGLU W8A8 output/scale layout")
+        self.swiglu_quant_calls += 1
+        return quantized, scale
 
     def create_weights(
         self,
@@ -140,9 +225,26 @@ class NPUOnlineW8A8DiffusionLinearMethod(LinearMethodBase):
     def apply(
         self,
         layer: torch.nn.Module,
-        x: torch.Tensor,
+        x: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
         bias: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
+        if isinstance(x, tuple):
+            # SRT's tuple consumer returns BF16; keep this adapter contract explicit.
+            quantized, scale = x
+            if (
+                layer.params_dtype != torch.bfloat16
+                or quantized.dtype != torch.int8
+                or quantized.ndim != 2
+                or quantized.shape[1] != layer.weight.shape[0]
+                or scale.dtype != torch.float32
+                or scale.shape != (quantized.shape[0],)
+                or quantized.device != layer.weight.device
+                or scale.device != quantized.device
+            ):
+                raise ValueError(
+                    "Prequantized W8A8 requires 2D INT8 rows and FP32 per-token scales for BF16 output"
+                )
+            return self.kernel.apply(layer, x, bias)
         input_shape = x.shape
         output_dtype = x.dtype
         if output_dtype not in (torch.float16, torch.bfloat16):

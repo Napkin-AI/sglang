@@ -270,9 +270,7 @@ def capture_precision_replay(model, call_kwargs, destination, *, request_id, ste
 
     root = Path(os.environ["SGLANG_H3_QUANT_AUDIT"])
     target = root / "replay" / f"step-{step}" / f"rank-{get_world_rank()}.safetensors"
-    if target.exists():
-        yield
-        return
+    capture_tensors = not target.exists()
     paths = json.loads(Path(destination).read_text())
     if (
         not isinstance(paths, list)
@@ -307,6 +305,7 @@ def capture_precision_replay(model, call_kwargs, destination, *, request_id, ste
     expected_rows = call_kwargs["block_token_tags"].numel()
     tensors = {}
     called = set()
+    shapes = {}
     methods = []
 
     def capture(prefix, apply):
@@ -322,13 +321,28 @@ def capture_precision_replay(model, call_kwargs, destination, *, request_id, ste
                     raise ValueError(
                         f"Cannot align TP-local capture with packed AV rows at {prefix}"
                     )
-                for group, rows in indices.items():
-                    tensors[f"{prefix}.{group}.input"] = (
-                        x.index_select(0, rows).detach().cpu().contiguous()
-                    )
-                    tensors[f"{prefix}.{group}.output"] = (
-                        out.index_select(0, rows).detach().cpu().contiguous()
-                    )
+                shapes[prefix] = dict(
+                    M=x.shape[0],
+                    K=x.shape[1],
+                    N=out.shape[1],
+                    input_shape=list(x.shape),
+                    output_shape=list(out.shape),
+                    input_stride=list(x.stride()),
+                    output_stride=list(out.stride()),
+                    input_dtype=str(x.dtype),
+                    output_dtype=str(out.dtype),
+                    weight_shape=list(layer.weight.shape),
+                    linear_type=type(layer).__name__,
+                    before_tp_reduce=True,
+                )
+                if capture_tensors:
+                    for group, rows in indices.items():
+                        tensors[f"{prefix}.{group}.input"] = (
+                            x.index_select(0, rows).detach().cpu().contiguous()
+                        )
+                        tensors[f"{prefix}.{group}.output"] = (
+                            out.index_select(0, rows).detach().cpu().contiguous()
+                        )
                 called.add(prefix)
             return out
 
@@ -360,6 +374,28 @@ def capture_precision_replay(model, call_kwargs, destination, *, request_id, ste
         key: os.environ[f"SGLANG_H3_QUANT_{key}"]
         for key in ("CHECKPOINT", "PLACEMENT", "SOURCE")
     }
+    # Replay keeps bounded sampled rows; shape diagnostics retain the true GEMM M
+    # for every forward, including later windows at the same scheduler step.
+    with (root / f"shapes-rank-{get_world_rank()}.jsonl").open("a") as handle:
+        handle.write(
+            json.dumps(
+                dict(
+                    **metadata,
+                    request_id=request_id,
+                    step=step,
+                    rank=get_world_rank(),
+                    packed_rows=expected_rows,
+                    video_rows=layout["img_row_ids"].numel(),
+                    audio_rows=layout["audio_row_ids"].numel(),
+                    replay_tensor_capture=capture_tensors,
+                    projections=shapes,
+                ),
+                sort_keys=True,
+            )
+            + "\n"
+        )
+    if not capture_tensors:
+        return
     temporary = target.with_suffix(".tmp")
     save_file(
         tensors,

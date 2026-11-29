@@ -28,6 +28,7 @@ if [[ ${1:-} != --inside ]]; then
         SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP SGLANG_H3_WINDOW_COUNT ASCEND_RT_VISIBLE_DEVICES; do
         [[ ! -v "$key" ]] || env_args+=(-e "$key")
     done
+    env_args+=(-e "SGLANG_H3_NPU_SWIGLU_QUANT=${SGLANG_H3_NPU_SWIGLU_QUANT:-0}")
     exec docker exec "${env_args[@]}" "$container" bash "$checkout/$script" --inside "$checkout" "$@"
 fi
 shift
@@ -259,9 +260,15 @@ case ${H3_ADALN_ONLINE:-false} in
     false) ;;
     *) echo "H3_ADALN_ONLINE must be true or false." >&2; exit 2 ;;
 esac
-if [[ ${H3_ADALN_ONLINE:-false} == true && -v H3_QUANT_CASE && "$H3_QUANT_CASE" != Q0 ]]; then
-    echo "Online AdaLN with R02 quantization is unavailable; preserve the model compatibility guard." >&2
+if [[ ${H3_ADALN_ONLINE:-false} == true && -v H3_QUANT_CASE &&
+      ! "$H3_QUANT_CASE" =~ ^(Q0|Q2|Q3)$ ]]; then
+    echo "Online AdaLN supports only Q0 or protected middle-block W8A8 Q2/Q3." >&2
     exit 2
+fi
+export SGLANG_H3_NPU_SWIGLU_QUANT="${SGLANG_H3_NPU_SWIGLU_QUANT:-0}"
+if [[ ! "$SGLANG_H3_NPU_SWIGLU_QUANT" =~ ^[01]$ ||
+      ( "$SGLANG_H3_NPU_SWIGLU_QUANT" == 1 && ! "${H3_QUANT_CASE:-}" =~ ^Q[23]$ ) ]]; then
+    echo "Dense SwiGLU INT8 fusion requires protected W8A8 Q2/Q3." >&2; exit 2
 fi
 if [[ -v H3_FFN_ACTIVE_FRACTION && -v SGLANG_H3_WINDOW_MODE ]]; then
     echo "Run selective FFN on the native baseline." >&2
@@ -336,10 +343,12 @@ fi
 export H3_LAUNCH_PLACEMENT="$visible:TP$tp:SP$sp:Ulysses$ulysses:Ring$ring:$attention:pin=${H3_PIN_CPU_MEMORY:-true}:pad=${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
 unset SGLANG_H3_QUANT_AUDIT SGLANG_H3_QUANT_CAPTURE SGLANG_H3_QUANT_REPLAY
 if [[ -v H3_QUANT_CASE ]]; then
-    if [[ "$case_id" != B0 || "$family" == native50 || "$attention" == ascend_sparse_attn ||
+    if [[ ( "$case_id" != B0 &&
+            ( ! "$case_id" =~ ^W[1-4]$ || ! "$H3_QUANT_CASE" =~ ^(Q0|Q2|Q3)$ ) ) ||
+        "$family" == native50 || "$attention" == ascend_sparse_attn ||
         -v H3_ATTENTION_CONFIG || -v H3_FFN_ACTIVE_FRACTION || -v H3_LASER_CROP_BEFORE_CAST ||
         ${H3_WINDOW_PARITY:-0} == 1 ]]; then
-        echo "R02 cases require merged, monolithic B0 and the unmodified dense attention/FFN path." >&2
+        echo "Quantization requires merged dense eager B0, or W1–W4 with protected Q0/Q2/Q3." >&2
         exit 2
     fi
     if [[ "$H3_QUANT_CASE" =~ ^Q5(_FFN|_ALLOWLIST)?$ && ( "$devices" != 8 || "$attention" != fa ) ]]; then
@@ -351,6 +360,15 @@ if [[ -v H3_QUANT_CASE ]]; then
     resolved=$(python3 "$research/quantization_cases.py" "$H3_QUANT_CASE" "$identity" \
         "$H3_LAUNCH_PLACEMENT" "$source_sha" "$output/quantization-selection.json")
     mapfile -t quantization <<< "$resolved"
+    if [[ "$SGLANG_H3_NPU_SWIGLU_QUANT" == 1 ]]; then
+        python3 - "$output/quantization-selection.json" <<'PYSWIGLU'
+import json
+import sys
+selection = json.load(open(sys.argv[1]))
+if not any(path.endswith(".mlp.fc2") for path in selection["selected"] or []):
+    raise SystemExit("Dense SwiGLU fusion requires an actually selected FC2 projection")
+PYSWIGLU
+    fi
     export SGLANG_H3_QUANT_AUDIT="$output" SGLANG_H3_QUANT_CHECKPOINT="$identity"
     export SGLANG_H3_QUANT_METHOD="${quantization[0]}" SGLANG_H3_QUANT_PLACEMENT="$H3_LAUNCH_PLACEMENT"
     export SGLANG_H3_QUANT_SOURCE="$source_sha"
@@ -525,6 +543,7 @@ comparison = dict(
     vae_tile_quality_pending=os.getenv("SGLANG_H3_VAE_TILE_SHAPE") not in (None, "256x256"),
     vae_tile_min_free_bytes=os.getenv("SGLANG_H3_VAE_TILE_MIN_FREE_BYTES"),
     npu_frame_transfer=os.getenv("SGLANG_H3_NPU_FRAME_TRANSFER", "0"),
+    swiglu_quant_requested=os.environ["SGLANG_H3_NPU_SWIGLU_QUANT"] == "1",
     laser_direct_postprocess=os.getenv("SGLANG_H3_LASER_DIRECT_POSTPROCESS", "0"),
     npu_fused_modulation=os.getenv("SGLANG_H3_NPU_FUSED_MODULATION", "0"),
     npu_fused_modulation_quality_class="numerical" if os.getenv("SGLANG_H3_NPU_FUSED_MODULATION") == "1" and os.getenv("H3_QUALITY", "lossless") != "exact" else "reference",
