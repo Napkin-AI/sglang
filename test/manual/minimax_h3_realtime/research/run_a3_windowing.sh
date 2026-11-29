@@ -712,6 +712,9 @@ if times:
     summary = dict(
         case=samples[0]["case"],
         median_e2e_s=statistics.median(times),
+        mean_e2e_s=statistics.mean(times),
+        max_e2e_s=max(times),
+        n=len(times),
         samples_s=times,
         p90_e2e_s=sorted(times)[math.ceil(0.9 * len(times)) - 1],
     )
