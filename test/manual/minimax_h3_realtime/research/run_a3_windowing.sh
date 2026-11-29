@@ -16,7 +16,10 @@ if [[ ${1:-} != --inside ]]; then
     for key in H3_CHECKPOINT_MANIFEST H3_CHECKPOINT_RECEIPT H3_EXPECTED_CHECKPOINT_SHA H3_MODEL H3_LIGHTVAE H3_STEPS H3_FLOW_SHIFT H3_PORT H3_MASTER_PORT H3_B3_DEVICES \
         H3_MERGED_FLASHGEN H3_LASER16 H3_WINDOW_POLICY SGLANG_PROFILE_RECORD_SHAPES \
         H3_NATIVE_REFERENCE H3_NATIVE_VAE H3_QUALITY H3_ATTENTION_BACKEND H3_ATTENTION_CONFIG \
-        H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO \
+        H3_FFN_ACTIVE_FRACTION SGLANG_H3_NPU_ADALN_MEMO SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS SGLANG_H3_LASER_HEAD_ALIGN \
+        H3_SP_SIZE H3_RING_SIZE SGLANG_H3_LASER_SP8_PAD_HEADS \
+        H3_ADALN_ONLINE H3_SEAM_POLICY \
+        H3_QUANT_CASE H3_QUANT_REFERENCE H3_QUANT_ALLOWLIST H3_QUANT_CAPTURE H3_QUANT_REPLAY \
         H3_SERVE_ONLY H3_BIND_HOST H3_LASER_CROP_BEFORE_CAST H3_WINDOW_PARITY H3_GLOBAL_STEPS H3_PROMPT H3_SEED H3_REPEATS H3_PROFILE H3_PIN_CPU_MEMORY H3_NUM_GPUS H3_STARTUP_TIMEOUT H3_REQUEST_TIMEOUT \
         SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP ASCEND_RT_VISIBLE_DEVICES; do
         [[ ! -v "$key" ]] || env_args+=(-e "$key")
@@ -54,11 +57,15 @@ attention=laser_attn
 case "$devices" in
     8) ;;
     16) sp=8; ring=2; attention=fa ;;
-    *) echo "H3_NUM_GPUS must be 8 or 16." >&2; exit 2 ;;
+    1|2|4)
+        # Single-node Laser topologies: SP covers the whole allocation.
+        sp=$devices
+        ;;
+    *) echo "H3_NUM_GPUS must be 1, 2, 4, 8 or 16." >&2; exit 2 ;;
 esac
 duration=15
 default_prompt="Currious raccoon"
-unset SGLANG_H3_WINDOW_MODE SGLANG_H3_WINDOW_GLOBAL_STEPS SGLANG_H3_WINDOW_POLICY SGLANG_H3_LASER_SP8_PAD_HEADS
+unset SGLANG_H3_WINDOW_MODE SGLANG_H3_WINDOW_GLOBAL_STEPS SGLANG_H3_WINDOW_POLICY
 case "$case_id" in
     B0) ;;
     B1) duration=7.5 ;;
@@ -85,9 +92,51 @@ case "$case_id" in
         ;;
     *) echo "Expected B0–B3, L16, W0–W4, W0R, HIST-OFF or HIST-ON" >&2; exit 2 ;;
 esac
+# Explicit SP (and ring) overrides make every Laser matrix row reachable,
+# e.g. TP1/SP8 = 8 devices + H3_SP_SIZE=8, TP4/SP4 = 16 + H3_SP_SIZE=4,
+# TP8/SP2 = 16 + H3_SP_SIZE=2, TP8/SP1 = 8 + H3_SP_SIZE=1.
+if [[ -v H3_SP_SIZE ]]; then
+    if [[ "$H3_SP_SIZE" =~ ^[0-9]+$ ]] && (( H3_SP_SIZE >= 1 )) \
+        && (( devices % H3_SP_SIZE == 0 )); then
+        sp=$H3_SP_SIZE
+        ring=1
+    else
+        echo "H3_SP_SIZE=$H3_SP_SIZE must divide H3_NUM_GPUS=$devices." >&2
+        exit 2
+    fi
+fi
+if [[ -v H3_RING_SIZE ]]; then
+    if [[ "$H3_RING_SIZE" =~ ^[0-9]+$ ]] && (( H3_RING_SIZE >= 1 )) \
+        && (( sp % H3_RING_SIZE == 0 )); then
+        ring=$H3_RING_SIZE
+    else
+        echo "H3_RING_SIZE=$H3_RING_SIZE must divide SP=$sp." >&2
+        exit 2
+    fi
+fi
+# H3_LASER16 reshapes the 16-device topology to TP2/Ulysses8 before any
+# validation or TP/Ulysses derivation; explicit padding is opted in.
 if [[ ${H3_LASER16:-0} == 1 && "$devices" == 16 ]]; then
     ring=1; attention=laser_attn
     export SGLANG_H3_LASER_SP8_PAD_HEADS=1
+fi
+# Ulysses size is SP divided by ring; both must divide their extent exactly.
+if (( devices % sp != 0 || sp % ring != 0 )); then
+    echo "Invalid topology: devices=$devices SP=$sp ring=$ring " \
+         "(need devices%SP==0 and SP%ring==0)." >&2
+    exit 2
+fi
+ulysses=$((sp / ring))
+# TP is computed last: every override and case-specific change above may
+# still reshape devices and SP.
+tp=$((devices / sp))
+if (( tp < 1 )); then
+    echo "Topology yields an invalid TP size: devices=$devices SP=$sp." >&2
+    exit 2
+fi
+# Explicitly configured padding survives: only default it when unset.
+if [[ ! -v SGLANG_H3_LASER_SP8_PAD_HEADS ]]; then
+    export SGLANG_H3_LASER_SP8_PAD_HEADS=0
 fi
 visible=${ASCEND_RT_VISIBLE_DEVICES:-$(seq -s, 0 "$((devices - 1))")}
 if [[ "$case_id" == B3 ]]; then visible=${H3_B3_DEVICES:-0,1,2,3}; fi
@@ -106,13 +155,6 @@ fi
 if [[ "$attention" == ascend_sparse_attn && ! -v H3_ATTENTION_CONFIG ]]; then
     echo "Supply the sparse policy explicitly, including the dense step counts." >&2
     exit 2
-fi
-if [[ ${SGLANG_H3_LASER_SP8_PAD_HEADS:-0} == 1 ]]; then
-    IFS=, read -r -a laser_devices <<< "$visible"
-    if [[ ${#laser_devices[@]} != 16 ]]; then
-        echo "Laser SP8 requires 16 visible Ascend devices." >&2
-        exit 2
-    fi
 fi
 output="${2:-/home/swx1199799/h3-a3}-$case_id-$(TZ=Europe/Moscow date +%H%M%S-%Y%m%d)"
 
@@ -154,6 +196,19 @@ if [[ -v H3_WINDOW_POLICY ]]; then
         exit 2
     fi
     export SGLANG_H3_WINDOW_POLICY="$H3_WINDOW_POLICY"
+fi
+if [[ -v H3_SEAM_POLICY && ${SGLANG_H3_WINDOW_MODE:-} != global-local ]]; then
+    echo "H3_SEAM_POLICY requires W2–W4." >&2; exit 2
+fi
+export SGLANG_H3_SEAM_POLICY="${H3_SEAM_POLICY:-fixed}"
+case ${H3_ADALN_ONLINE:-false} in
+    true) export SGLANG_H3_NPU_ADALN_MEMO=0 ;;
+    false) ;;
+    *) echo "H3_ADALN_ONLINE must be true or false." >&2; exit 2 ;;
+esac
+if [[ ${H3_ADALN_ONLINE:-false} == true && -v H3_QUANT_CASE && "$H3_QUANT_CASE" != Q0 ]]; then
+    echo "Online AdaLN with R02 quantization is unavailable; preserve the model compatibility guard." >&2
+    exit 2
 fi
 if [[ -v H3_FFN_ACTIVE_FRACTION && -v SGLANG_H3_WINDOW_MODE ]]; then
     echo "Run selective FFN on the native baseline." >&2
@@ -205,11 +260,12 @@ if command -v npu-smi >/dev/null; then npu-smi info > "$output/npu-smi.txt"; fi
 served_model="h3-research-$identity"
 args=(sglang serve --model-path "$model" --served-model-name "$served_model"
     --host "${H3_BIND_HOST:-127.0.0.1}" --model-type diffusion --model-variant fl2va
-    --dit-cpu-offload false --num-gpus "$devices" --tp-size 2 --sp-degree "$sp"
+    --dit-cpu-offload false --num-gpus "$devices" --tp-size "$tp" --sp-degree "$sp"
     --ulysses-degree "$((sp / ring))" --ring-degree "$ring" --port "$port" --master-port "$master_port"
     --component-residency text_encoder=layerwise-offload
     --pin-cpu-memory "${H3_PIN_CPU_MEMORY:-true}"
     --attention-backend "$attention" --warmup-steps "$steps" --warmup-mode server
+    --minimax-h3-adaln-online "${H3_ADALN_ONLINE:-false}"
     --enable-breakable-cuda-graph false --enable-torch-compile false --component-attention-backends video-vae=fa
     --output-path "$output/server-media")
 if [[ "$family" == native50 ]]; then
@@ -224,11 +280,52 @@ fi
 if [[ -v H3_FFN_ACTIVE_FRACTION ]]; then
     args+=(--minimax-h3-ffn-active-fraction "$H3_FFN_ACTIVE_FRACTION")
 fi
+export H3_LAUNCH_PLACEMENT="$visible:TP$tp:SP$sp:Ulysses$ulysses:Ring$ring:$attention:pin=${H3_PIN_CPU_MEMORY:-true}:pad=${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
+unset SGLANG_H3_QUANT_AUDIT SGLANG_H3_QUANT_CAPTURE SGLANG_H3_QUANT_REPLAY
+if [[ -v H3_QUANT_CASE ]]; then
+    if [[ "$case_id" != B0 || "$family" == native50 || "$attention" == ascend_sparse_attn ||
+        -v H3_ATTENTION_CONFIG || -v H3_FFN_ACTIVE_FRACTION || -v H3_LASER_CROP_BEFORE_CAST ||
+        ${H3_WINDOW_PARITY:-0} == 1 ]]; then
+        echo "R02 cases require merged, monolithic B0 and the unmodified dense attention/FFN path." >&2
+        exit 2
+    fi
+    if [[ "$H3_QUANT_CASE" =~ ^Q5(_FFN|_ALLOWLIST)?$ && ( "$devices" != 8 || "$attention" != fa ) ]]; then
+        echo "MXFP8 requires eight Ascend 950 devices with dense FA." >&2
+        exit 2
+    fi
+    git diff --quiet HEAD || { echo "R02 cases require a clean tracked source checkout." >&2; exit 2; }
+    source_sha=$(git rev-parse HEAD)
+    resolved=$(python3 "$research/quantization_cases.py" "$H3_QUANT_CASE" "$identity" \
+        "$H3_LAUNCH_PLACEMENT" "$source_sha" "$output/quantization-selection.json")
+    mapfile -t quantization <<< "$resolved"
+    export SGLANG_H3_QUANT_AUDIT="$output" SGLANG_H3_QUANT_CHECKPOINT="$identity"
+    export SGLANG_H3_QUANT_METHOD="${quantization[0]}" SGLANG_H3_QUANT_PLACEMENT="$H3_LAUNCH_PLACEMENT"
+    export SGLANG_H3_QUANT_SOURCE="$source_sha"
+    if [[ -v H3_QUANT_CAPTURE ]]; then
+        if [[ "$H3_QUANT_CASE" != Q0 || ${H3_PROFILE:-0} != 1 || -v H3_QUANT_REPLAY ]]; then
+            echo "Layer inputs can be captured only during a profiled BF16 Q0." >&2
+            exit 2
+        fi
+        export SGLANG_H3_QUANT_CAPTURE="$H3_QUANT_CAPTURE"
+    fi
+    if [[ -v H3_QUANT_REPLAY ]]; then
+        if [[ "$H3_QUANT_CASE" == Q0 || ${H3_PROFILE:-0} != 1 ]]; then
+            echo "Layer replay requires a separate profiled quantized trial." >&2
+            exit 2
+        fi
+        export SGLANG_H3_QUANT_REPLAY="$H3_QUANT_REPLAY"
+    fi
+    if [[ "${quantization[0]}" != bf16 ]]; then
+        args+=(--component-quantizations.transformer "${quantization[0]}"
+            --component-quantization-ignored-layers.transformer "${quantization[@]:1}")
+    fi
+fi
 printf '%q ' "${args[@]}" > "$output/launch.txt"
 printf '\nvisible_devices=%s\nrungs=%s\nquality=%s\n' \
     "$visible" "${SGLANG_H3_DENOISE_RUNGS:-native}" "${H3_QUALITY:-lossless}" >> "$output/launch.txt"
 printf 'laser_sp8_pad_heads=%s\n' "${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}" >> "$output/launch.txt"
 printf 'npu_adaln_memo=%s\n' "${SGLANG_H3_NPU_ADALN_MEMO:-default}" >> "$output/launch.txt"
+printf 'adaln_online=%s\nseam_policy=%s\n' "${H3_ADALN_ONLINE:-false}" "$SGLANG_H3_SEAM_POLICY" >> "$output/launch.txt"
 printf 'window_mode=%s\nwindow_policy=%s\nwindow_global_steps=%s\nwindow_overlap=%s\nfamily=%s\n' \
     "${SGLANG_H3_WINDOW_MODE:-native}" "${SGLANG_H3_WINDOW_POLICY:-}" \
     "${SGLANG_H3_WINDOW_GLOBAL_STEPS:-0}" "${SGLANG_H3_WINDOW_OVERLAP:-0.08}" "$family" >> "$output/launch.txt"
@@ -271,10 +368,11 @@ until curl -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1; do
 done
 
 export H3_PROMPT="${H3_PROMPT:-$default_prompt}"
-export H3_LAUNCH_PLACEMENT="$visible:TP2:SP$sp:Ulysses$((sp / ring)):Ring$ring:$attention:pin=${H3_PIN_CPU_MEMORY:-true}:pad=${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
+export H3_LAUNCH_PLACEMENT="$visible:TP$tp:SP$sp:Ulysses$ulysses:Ring$ring:$attention:pin=${H3_PIN_CPU_MEMORY:-true}:pad=${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
 echo "Server ready. Running $case_id requests."
-python3 -u - "$output" "$port" "$duration" "$steps" "$case_id" "$served_model" "$video_shift" "$audio_shift" <<'PY'
+python3 -u - "$output" "$port" "$duration" "$steps" "$case_id" "$served_model" "$video_shift" "$audio_shift" "$tp" "$sp" "$ring" "$attention" <<'PY'
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -286,7 +384,8 @@ from checkpoint_contract import assert_endpoint, digest, validate_request
 from h3_chunks import Client
 from runner import probe_media
 
-out, port, duration, steps, case, served_model, video_shift, audio_shift = sys.argv[1:]
+out, port, duration, steps, case, served_model, video_shift, audio_shift, tp, sp, ring, attention = sys.argv[1:]
+tp, sp, ring = int(tp), int(sp), int(ring)
 out = Path(out)
 duration = float(duration)
 frames = round(duration * 24)
@@ -308,16 +407,65 @@ git_state = dict(
     sha=(out / "source.txt").read_text(),
     diff=(out / "source.diff").read_text(),
 )
+align_raw = os.getenv("SGLANG_H3_LASER_HEAD_ALIGN", "")
+align_value = int(align_raw.split(":")[0]) if align_raw.split(":")[0].isdigit() else 1
+align_point = align_raw.split(":")[1] if ":" in align_raw else "packed"
+pad_configured = os.getenv("SGLANG_H3_LASER_SP8_PAD_HEADS") == "1"
+# Same constraints as the runtime gate in minimax_h3.py: padding executes
+# only for the Laser backend on a 56-global-head topology with the joint
+# divisibility rule over Ulysses (= SP/ring) and the alignment binding point.
+laser_eligible = (
+    attention == "laser_attn"
+    and ring == 1
+    and tp in (1, 2, 4, 8)
+    and 56 % tp == 0
+)
+local_heads = 56 // tp if laser_eligible else None
+ulysses = sp // ring
+moduli = []
+if laser_eligible and pad_configured:
+    if ulysses > 1:
+        moduli.append(ulysses)
+    if align_value > 1:
+        if align_point in ("packed", "both"):
+            moduli.append(align_value)
+        if align_point in ("redistributed", "both"):
+            moduli.append(ulysses * align_value)
+joint = 1
+for modulus in moduli:
+    joint = joint * modulus // math.gcd(joint, modulus)
+configured_padding = 0
+if laser_eligible and pad_configured and joint > 1 and local_heads % joint:
+    configured_padding = (-local_heads) % joint
+laser_topology = dict(
+    tp_size=tp, sp_size=sp, ring_size=ring, ulysses_size=ulysses,
+    local_heads=local_heads,
+    backend=attention,
+    pad_configured=pad_configured,
+    head_align=align_value, head_align_point=align_point,
+    # Expected from the runtime gate's constraints; until actual runtime
+    # execution counters confirm it, this is an expectation, not evidence.
+    expected_padding=configured_padding if laser_eligible else 0,
+    configured_padding=configured_padding,
+)
 comparison = dict(
+    laser_topology=laser_topology,
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
     precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in ("SGLANG_H3_WINDOW_PARITY","SGLANG_H3_COUNT_BLOCKS")),
     request=payload, source_sha=git_state["sha"], source_diff_sha256=digest(git_state["diff"]),
     placement=os.environ["H3_LAUNCH_PLACEMENT"],
     adaln_memo=os.getenv("SGLANG_H3_NPU_ADALN_MEMO", "default"),
+    adaln_online=os.getenv("H3_ADALN_ONLINE", "false"),
+    seam_policy=os.environ["SGLANG_H3_SEAM_POLICY"],
     attention_config=os.getenv("H3_ATTENTION_CONFIG"),
     crop_before_cast=os.environ["SGLANG_H3_LASER_CROP_BEFORE_CAST"],
     cache_dit=os.environ["SGLANG_CACHE_DIT_ENABLED"],
     profile=os.getenv("H3_PROFILE", "0"),
+    quantization=(
+        json.loads((out / "quantization-selection.json").read_text())
+        if (out / "quantization-selection.json").exists()
+        else None
+    ),
     ffn_active_fraction=os.getenv("H3_FFN_ACTIVE_FRACTION", "1"),
 )
 (out / "comparison.json").write_text(json.dumps(comparison, indent=2))
