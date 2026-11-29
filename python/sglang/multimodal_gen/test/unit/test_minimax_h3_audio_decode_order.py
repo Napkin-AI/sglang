@@ -29,6 +29,7 @@ def decoder_setup(monkeypatch):
         training=False,
         decode_base=decode_video,
         processor=SimpleNamespace(revert_tensor=lambda x, **kwargs: x),
+        use_npu_tile_geometry=lambda *args, **kwargs: nullcontext(),
     )
     stage = decoding.MiniMaxH3DecodingStage.__new__(decoding.MiniMaxH3DecodingStage)
     stage.video_vae = video_vae
@@ -66,6 +67,7 @@ def decoder_setup(monkeypatch):
         latents=torch.zeros_like(frames),
         audio_latents=torch.randn(2, 3, 4),
         extra={},
+        request_id="audio-owner-error",
         sampling_params=SimpleNamespace(quality="lossless"),
         trajectory_timesteps=None,
         trajectory_latents=None,
@@ -73,6 +75,29 @@ def decoder_setup(monkeypatch):
         metrics=None,
     )
     return stage, batch, args, frames, events
+
+
+def test_owner_audio_postprocessing_error_is_shared_after_video(
+    monkeypatch, decoder_setup
+):
+    stage, batch, args, _, events = decoder_setup
+    error = ValueError("invalid owner waveform")
+    payload = {"waveform": torch.zeros(2, 1, 16), "sample_rate": 32000}
+    monkeypatch.setattr(stage, "_overlaps_audio_decode", lambda _args: False)
+    monkeypatch.setattr(stage, "_decode_owner_audio", lambda *args: (payload, None))
+    monkeypatch.setattr(
+        decoding, "_canonical_output_audio_waveform", Mock(side_effect=error)
+    )
+
+    def share_audio(received_payload, received_error):
+        events.append("share")
+        assert received_payload is payload and received_error is error
+        raise received_error
+
+    monkeypatch.setattr(stage, "_share_audio", share_audio)
+    with pytest.raises(ValueError, match="invalid owner waveform"):
+        stage.forward(batch, args)
+    assert events == ["video", "share"]
 
 
 def test_audio_decoded_first_is_shared_after_the_video(monkeypatch, decoder_setup):
