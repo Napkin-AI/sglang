@@ -1,9 +1,9 @@
-# Phase 6 — Stages 1–3
+# Phase 6 — Stages 1–4
 
-CODE_COMPLETE / DEVICE_VALIDATION_PENDING for compatible Stage 1 combinations and Stage 2–3 patches. New tile geometry is quality-pending. The intermittent stall remains unexplained.
+CODE_COMPLETE / DEVICE_VALIDATION_PENDING for compatible Stage 1 combinations and Stage 2–4 patches. New tile geometry and fused residual/norm are quality-pending. Provider-specific ports remain blocked. The intermittent stall remains unexplained.
 Branch: `feat/minimax-h3-final-integration`.
 Base: `a1044672c6607ca80b6e270cc758aa7e8f9a56f9` (verified local P10).
-Scope: `01_INTEGRATION.md` through `03_VAE_OUTPUT.md`; Stages 4–6 have not been implemented here.
+Scope: `01_INTEGRATION.md` through `04_ASCEND_PORTS.md`; Stages 5–6 have not been implemented here.
 
 | Commit | Changes | Provenance |
 |---|---|---|
@@ -16,10 +16,13 @@ Scope: `01_INTEGRATION.md` through `03_VAE_OUTPUT.md`; Stages 4–6 have not bee
 | `a662891f0d27d3878f5960b1fec1008963ba0ccb` | Stage 2 handoff and comparison gates | Static review only |
 | `8cb102ccbcdb190ad23de671b32e5db60af0fe28` | Opt-in rectangular decoder tiles, group memory admission/fallback and actual tile receipts | Native partition/assembly; P03 receipt schema |
 | `36dd5e7aedc070e6268c43b1d12c09c048b3e463` | Pinned NPU uint8 staging, temporal callback encoding, deferred shared errors, completed-file delivery and bounded worker-save fallback | P03 `b914a582c67f8261abca23ff875f59e746981e03` plus existing encoder/callback infrastructure |
+| `934b1d45d27841958920a43ba5f7b9af2e1427c1` | Stage 3 handoff and acceptance gates | Static review only |
+| `7a5afdb658e128cb6ad04214652dd69ece711b4d` | Opt-in direct Laser real-prefix output writes, preserving scaling and padding | Apache-2.0 R05 `3eb13eac909662f3ff9182e9340e5002c2b20b5b`, Laser backend |
+| `9986dcd59906ad0e3444e86f329c9cdb3345c08b` | Opt-in numerical attention gated residual + norm2, through existing dense RMSNorm wrapper | Same R05 DiT source and current `RMSNorm.forward_npu`; Apache-2.0 |
 
 The source branches share base `68e373c50c47492e5860e2d18a9599133ea9c754`.
 Imports contain selected file deltas, not merged independent branch histories.
-R05 modulation fusions, graph replay and owner-only gather are excluded. Replicated decode and eager VAE remain the reference; Stage 3 geometry and compact output require explicit environment controls.
+Graph replay and owner-only gather remain excluded. Replicated decode and eager VAE remain the reference. Stage 3 geometry/output and Stage 4 direct Laser/fused norm require explicit environment controls; broader R05 cross-block/RoPE/kernel fusions remain deferred.
 
 Native+online, GLLL+online and LLLL+online are reachable. Standalone Q2 is reachable. Native+online+Q2 and windowed+online+Q2 are IMPLEMENTATION_BLOCKED: the existing DiT constructor only admits native online AdaLN together with unquantized or supported online FP8 weights; it rejects W8A8. The launcher rejects this combination before serving. No guard was bypassed.
 
@@ -27,4 +30,4 @@ No Phase 3/5/5.1 server source, `launch.txt` or `source.diff` was recovered: the
 
 Validation: Python AST inspection, scoped Ruff lint/format checks, launcher `bash -n`, embedded Python AST inspection and Git whitespace review. No project code, tests, servers, downloads, benchmarks or profiling were run. No new correctness, media-quality or acceleration claim.
 
-Recipes and future acceptance: [Stage 1](test/manual/minimax_h3_realtime/research/PHASE6_INTEGRATION.md), [Stage 2](test/manual/minimax_h3_realtime/research/PHASE6_RUNTIME_FIXES.md), [Stage 3 flags, guards and comparisons](test/manual/minimax_h3_realtime/research/PHASE6_VAE_OUTPUT.md). A measured/admitted `SGLANG_H3_VAE_TILE_MIN_FREE_BYTES` is required before using larger tiles. R04 D1 device traces are unavailable locally; no stall root cause or latency gain is established. Resolve the published tip with `git rev-parse HEAD`; the launcher records the source SHA and tracked diff. Next stage, when requested: `04_ASCEND_PORTS.md`.
+Recipes and future acceptance: [Stage 1](test/manual/minimax_h3_realtime/research/PHASE6_INTEGRATION.md), [Stage 2](test/manual/minimax_h3_realtime/research/PHASE6_RUNTIME_FIXES.md), [Stage 3](test/manual/minimax_h3_realtime/research/PHASE6_VAE_OUTPUT.md), [Stage 4 ports, blockers and recipes](test/manual/minimax_h3_realtime/research/PHASE6_ASCEND_PORTS.md). Larger tiles require an admitted `SGLANG_H3_VAE_TILE_MIN_FREE_BYTES`; fused norm requires the explicit flag and numerical quality gate. Target installed provider/ABI inventory and Phase 5.1 ERR00100 probes remain unavailable, so MindIE indexed modulation, sparse/MIX fixes and a dense fused W8A8 producer remain IMPLEMENTATION_BLOCKED. No stall root cause or latency gain is established. Resolve the published tip with `git rev-parse HEAD`; the launcher records the source SHA and tracked diff. Next stage, when requested: `05_MODELS.md`.
