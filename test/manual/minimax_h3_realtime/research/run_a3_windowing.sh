@@ -25,7 +25,7 @@ if [[ ${1:-} != --inside ]]; then
         SGLANG_DIFFUSION_SYNC_STAGE_PROFILING SGLANG_H3_ATTN_DISPATCH_LOG SGLANG_H3_ADALN_MEMO_STATS SGLANG_H3_SELECTIVE_FFN_LOG \
         H3_QUANT_CASE H3_QUANT_REFERENCE H3_QUANT_ALLOWLIST H3_QUANT_CAPTURE H3_QUANT_REPLAY \
         H3_SERVE_ONLY H3_BIND_HOST H3_LASER_CROP_BEFORE_CAST H3_WINDOW_PARITY H3_GLOBAL_STEPS H3_PROMPT H3_SEED H3_REPEATS H3_PROFILE H3_PIN_CPU_MEMORY H3_NUM_GPUS H3_STARTUP_TIMEOUT H3_REQUEST_TIMEOUT \
-        SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP ASCEND_RT_VISIBLE_DEVICES; do
+        SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP SGLANG_H3_WINDOW_COUNT ASCEND_RT_VISIBLE_DEVICES; do
         [[ ! -v "$key" ]] || env_args+=(-e "$key")
     done
     exec docker exec "${env_args[@]}" "$container" bash "$checkout/$script" --inside "$checkout" "$@"
@@ -234,6 +234,17 @@ if [[ -v H3_SEAM_POLICY && ${SGLANG_H3_WINDOW_MODE:-} != global-local ]]; then
     echo "H3_SEAM_POLICY requires W2–W4." >&2; exit 2
 fi
 export SGLANG_H3_SEAM_POLICY="${H3_SEAM_POLICY:-fixed}"
+export SGLANG_H3_WINDOW_COUNT="${SGLANG_H3_WINDOW_COUNT:-2}"
+case "$SGLANG_H3_WINDOW_COUNT" in
+    2) ;;
+    3)
+        if [[ ${SGLANG_H3_WINDOW_MODE:-} != global-local ||
+              ! "$SGLANG_H3_SEAM_POLICY" =~ ^(fixed|shifted)$ ]]; then
+            echo "Three windows require W2–W4 and fixed/shifted seams." >&2; exit 2
+        fi
+        ;;
+    *) echo "SGLANG_H3_WINDOW_COUNT must be 2 or 3." >&2; exit 2 ;;
+esac
 case ${SGLANG_H3_WINDOW_WORKSPACE:-0} in
     0) ;;
     1)
@@ -368,6 +379,7 @@ printf '\nvisible_devices=%s\nrungs=%s\nquality=%s\n' \
 printf 'laser_sp8_pad_heads=%s\n' "${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}" >> "$output/launch.txt"
 printf 'npu_adaln_memo=%s\n' "${SGLANG_H3_NPU_ADALN_MEMO:-default}" >> "$output/launch.txt"
 printf 'adaln_online=%s\nseam_policy=%s\n' "${H3_ADALN_ONLINE:-false}" "$SGLANG_H3_SEAM_POLICY" >> "$output/launch.txt"
+printf 'window_count=%s\n' "$SGLANG_H3_WINDOW_COUNT" >> "$output/launch.txt"
 printf 'window_mode=%s\nwindow_policy=%s\nwindow_global_steps=%s\nwindow_overlap=%s\nfamily=%s\n' \
     "${SGLANG_H3_WINDOW_MODE:-native}" "${SGLANG_H3_WINDOW_POLICY:-}" \
     "${SGLANG_H3_WINDOW_GLOBAL_STEPS:-0}" "${SGLANG_H3_WINDOW_OVERLAP:-0.08}" "$family" >> "$output/launch.txt"
@@ -506,6 +518,9 @@ comparison = dict(
     tracked_dirty=bool(git_state["diff"]),
     visible_devices=[int(device) for device in os.environ["ASCEND_RT_VISIBLE_DEVICES"].split(",")],
     window_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE", "0"),
+    window_count=int(os.environ["SGLANG_H3_WINDOW_COUNT"]),
+    window_overlap=float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", "0.08")),
+    window_overlap_units="full_latent_time" if os.environ["SGLANG_H3_WINDOW_COUNT"] == "2" else "nominal_window_time",
     vae_tile_shape=os.getenv("SGLANG_H3_VAE_TILE_SHAPE"),
     vae_tile_quality_pending=os.getenv("SGLANG_H3_VAE_TILE_SHAPE") not in (None, "256x256"),
     vae_tile_min_free_bytes=os.getenv("SGLANG_H3_VAE_TILE_MIN_FREE_BYTES"),
@@ -578,7 +593,8 @@ if mode in ("local", "repack"):
     policy = "L" * steps
 elif mode == "global-local":
     policy = os.getenv("SGLANG_H3_WINDOW_POLICY", "G" * global_steps + "L" * (steps - global_steps))
-evaluations = steps + (policy.count("L") if mode in ("local", "global-local") else 0)
+window_count = int(os.environ["SGLANG_H3_WINDOW_COUNT"])
+evaluations = steps + ((window_count - 1) * policy.count("L") if mode in ("local", "global-local") else 0)
 explicit_rungs = os.getenv("SGLANG_H3_DENOISE_RUNGS")
 if explicit_rungs is None:
     grid = [1 - step / steps for step in range(steps + 1)]

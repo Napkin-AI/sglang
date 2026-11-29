@@ -976,6 +976,15 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                 device=device,
             )
             mode = None if batch.is_warmup else os.getenv("SGLANG_H3_WINDOW_MODE")
+            window_count = (
+                2 if batch.is_warmup else int(os.getenv("SGLANG_H3_WINDOW_COUNT", "2"))
+            )
+            if window_count not in (2, 3) or (
+                window_count == 3 and mode != "global-local"
+            ):
+                raise ValueError(
+                    "Three H3 windows require global-local mode; count must be 2 or 3"
+                )
             parity = (
                 not batch.is_warmup
                 and mode in (None, "repack")
@@ -1112,9 +1121,13 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         raise ValueError(
                             "H3 seam policies require global-local windowing"
                         )
+                    if window_count == 3 and seam_policy not in ("fixed", "shifted"):
+                        raise ValueError(
+                            "Three H3 windows support only fixed/shifted seams"
+                        )
                     overlap = float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", "0.08"))
                     offsets = (
-                        boundary_offsets(ctx.latent_t, overlap)
+                        boundary_offsets(ctx.latent_t, overlap, window_count)
                         if seam_policy in ("shifted", "adaptive")
                         else (0,)
                     )
@@ -1135,6 +1148,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             anchors=seam_policy == "context",
                             reuse_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE")
                             == "1",
+                            window_count=window_count,
                         )
                         for window in plan.windows:
                             bits = tuple(entry.fp32_bits for entry in window.timesteps)
@@ -1153,6 +1167,16 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             _precompute_rope_cache(model, window.branch, device=device)
                         plans[offset] = plan
                     windows = plans[0]
+                    if get_world_rank() == 0:
+                        logger.info(
+                            "H3 window geometry request=%s count=%d overlap_units=%s plans=%s",
+                            batch.request_id,
+                            window_count,
+                            "full_latent_time"
+                            if window_count == 2
+                            else "nominal_window_time",
+                            {offset: plan.ranges for offset, plan in plans.items()},
+                        )
 
                     def window_forward(model, video, audio, step, slot):
                         offset = 0
@@ -1209,51 +1233,93 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             diagnostics=report,
                         )
                         if report is not None:
-                            (_, stop, _, audio_stop), (start, _, audio_start, _) = (
-                                plan.ranges
-                            )
-                            report.update(
-                                ranges=plan.ranges,
-                                offset=offset,
-                                scores=scores,
-                                reason=reason,
-                                adaptive_decision_host_ms=decision_ms,
-                                extra_context_tokens=sum(
-                                    w.context.numel()
-                                    for w in plan.windows
-                                    if w.context is not None
-                                ),
-                                video_rope_bounds=plan.video_times[
-                                    [start, stop]
-                                ].tolist(),
-                                audio_rope_bounds=plan.audio_times[
-                                    [audio_start, audio_stop]
-                                ].tolist(),
-                                video_overlap_seconds=(
-                                    (
-                                        plan.video_times[[start, stop]]
-                                        - plan.video_times[0]
-                                    )
-                                    / 40
-                                ).tolist(),
-                                audio_overlap_seconds=(
-                                    (
-                                        plan.audio_times[[audio_start, audio_stop]]
-                                        - plan.audio_times[0]
-                                    )
-                                    / 40
-                                ).tolist(),
-                                video_ramp_endpoints=plan.video_ramp[[0, -1]].tolist(),
-                                audio_ramp_endpoints=plan.audio_ramp[[0, -1]].tolist(),
-                                context_rows=[
-                                    w.context.numel() if w.context is not None else 0
-                                    for w in plan.windows
-                                ],
-                                packed_rows=[
-                                    w.branch.static_kwargs["img_position_ids"].shape[1]
-                                    for w in plan.windows
-                                ],
-                            )
+                            if window_count == 3:
+                                report.update(
+                                    ranges=plan.ranges,
+                                    offset=offset,
+                                    reason=reason,
+                                    overlap_units="nominal_window_time",
+                                    packed_rows=[
+                                        w.branch.static_kwargs[
+                                            "img_position_ids"
+                                        ].shape[1]
+                                        for w in plan.windows
+                                    ],
+                                    video_rope_bounds=[
+                                        plan.video_times[[start, stop - 1]].tolist()
+                                        for start, stop, _, _ in plan.ranges
+                                    ],
+                                    audio_rope_bounds=[
+                                        plan.audio_times[[start, stop - 1]].tolist()
+                                        for _, _, start, stop in plan.ranges
+                                    ],
+                                    video_overlap_frames=[
+                                        left[1] - right[0]
+                                        for left, right in zip(
+                                            plan.ranges, plan.ranges[1:]
+                                        )
+                                    ],
+                                    audio_overlap_frames=[
+                                        left[3] - right[2]
+                                        for left, right in zip(
+                                            plan.ranges, plan.ranges[1:]
+                                        )
+                                    ],
+                                )
+                            else:
+                                (_, stop, _, audio_stop), (start, _, audio_start, _) = (
+                                    plan.ranges
+                                )
+                                report.update(
+                                    ranges=plan.ranges,
+                                    offset=offset,
+                                    scores=scores,
+                                    reason=reason,
+                                    adaptive_decision_host_ms=decision_ms,
+                                    extra_context_tokens=sum(
+                                        w.context.numel()
+                                        for w in plan.windows
+                                        if w.context is not None
+                                    ),
+                                    video_rope_bounds=plan.video_times[
+                                        [start, stop]
+                                    ].tolist(),
+                                    audio_rope_bounds=plan.audio_times[
+                                        [audio_start, audio_stop]
+                                    ].tolist(),
+                                    video_overlap_seconds=(
+                                        (
+                                            plan.video_times[[start, stop]]
+                                            - plan.video_times[0]
+                                        )
+                                        / 40
+                                    ).tolist(),
+                                    audio_overlap_seconds=(
+                                        (
+                                            plan.audio_times[[audio_start, audio_stop]]
+                                            - plan.audio_times[0]
+                                        )
+                                        / 40
+                                    ).tolist(),
+                                    video_ramp_endpoints=plan.video_ramp[
+                                        [0, -1]
+                                    ].tolist(),
+                                    audio_ramp_endpoints=plan.audio_ramp[
+                                        [0, -1]
+                                    ].tolist(),
+                                    context_rows=[
+                                        w.context.numel()
+                                        if w.context is not None
+                                        else 0
+                                        for w in plan.windows
+                                    ],
+                                    packed_rows=[
+                                        w.branch.static_kwargs[
+                                            "img_position_ids"
+                                        ].shape[1]
+                                        for w in plan.windows
+                                    ],
+                                )
                             logger.info(
                                 "H3 seam request=%s step=%d %s",
                                 batch.request_id,

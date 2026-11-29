@@ -499,8 +499,12 @@ def test_grouped_outputs_share_prompt_refinement():
     assert first.static_kwargs["prompt_embeds"] is second.static_kwargs["prompt_embeds"]
 
 
+@pytest.mark.parametrize("window_count", [2, 3])
+@pytest.mark.parametrize("reuse_workspace", [False, True])
 @pytest.mark.parametrize("steps,global_steps", [(4, 0), (4, 1), (8, 2)])
-def test_windowed_loop_reuses_global_state_and_native_updates(steps, global_steps):
+def test_windowed_loop_reuses_global_state_and_native_updates(
+    steps, global_steps, window_count, reuse_workspace
+):
     from functools import partial
 
     from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.windowing import (
@@ -556,6 +560,8 @@ def test_windowed_loop_reuses_global_state_and_native_updates(steps, global_step
         sigmas=sigmas,
         overlap=0.2,
         device=device,
+        window_count=window_count,
+        reuse_workspace=reuse_workspace,
     )
     video = torch.arange(48 * 96, dtype=torch.float32).reshape(48, 96) / 100
     audio = torch.arange(120 * 32, dtype=torch.float32).reshape(120, 32) / 100
@@ -625,12 +631,14 @@ def test_windowed_loop_reuses_global_state_and_native_updates(steps, global_step
     observed.clear()
     actual = run(partial(window.predict, forward))
     assert counts == [
-        step for step in range(steps) for _ in range(1 if step < global_steps else 2)
+        step
+        for step in range(steps)
+        for _ in range(1 if step < global_steps else window_count)
     ]
     for actual_state, expected_state in zip(actual, expected):
         torch.testing.assert_close(actual_state, expected_state, rtol=2e-6, atol=2e-6)
     for index, step in enumerate(counts[global_steps:], start=global_steps):
-        local = window.windows[(index - global_steps) % 2]
+        local = window.windows[(index - global_steps) % window_count]
         v, a, vp, ap = full_inputs[step]
         for seen, reference in zip(
             observed[index],
@@ -649,7 +657,124 @@ def test_windowed_loop_reuses_global_state_and_native_updates(steps, global_step
     policy = "L" * (steps - 2) + "GL"
     actual_late = run(partial(window.predict, forward), policy=policy)
     assert counts == [
-        step for step, mode in enumerate(policy) for _ in range(1 if mode == "G" else 2)
+        step
+        for step, mode in enumerate(policy)
+        for _ in range(1 if mode == "G" else window_count)
     ]
     for actual_state, expected_state in zip(actual_late, expected):
         torch.testing.assert_close(actual_state, expected_state, rtol=2e-6, atol=2e-6)
+
+
+@pytest.mark.parametrize("overlap", [0.05, 0.08, 0.5])
+def test_three_window_geometry_preserves_endpoints_and_exclusive_regions(overlap):
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.windowing import (
+        boundary_offsets,
+        three_window_ranges,
+    )
+
+    for frames in (6, 7, 12, 52, 107):
+        for offset in boundary_offsets(frames, overlap, 3):
+            ranges = three_window_ranges(frames, overlap, offset)
+            coverage = [
+                sum(start <= i < stop for start, stop in ranges) for i in range(frames)
+            ]
+            assert ranges[0][0] == 0 and ranges[-1][1] == frames
+            assert min(coverage) == 1 and max(coverage) == 2
+            assert ranges[0][1] < ranges[2][0]
+            for left, right in zip(ranges, ranges[1:]):
+                assert left[1] - right[0] == max(1, round(frames / 3 * overlap))
+    with pytest.raises(ValueError):
+        three_window_ranges(107, overlap, 100)
+
+
+@pytest.mark.parametrize(
+    "frames,overlap", [(5, 0.08), (107, 0), (107, float("nan")), (107, 0.51)]
+)
+def test_three_window_geometry_rejects_invalid_configuration(frames, overlap):
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.windowing import (
+        three_window_ranges,
+    )
+
+    with pytest.raises(ValueError):
+        three_window_ranges(frames, overlap)
+
+
+@pytest.mark.parametrize("offset", [-5, 0, 5])
+@pytest.mark.parametrize("reuse_workspace", [False, True])
+def test_three_window_blend_preserves_weights_and_audio_channels(
+    offset, reuse_workspace
+):
+    from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.windowing import (
+        prepare_windows,
+    )
+
+    shape, audio_t = (107, 4, 4), 603
+    packed = minimax_h3_packed_sequence(
+        text_len=3,
+        latent_t=shape[0],
+        latent_h=4,
+        latent_w=4,
+        audio_t=audio_t,
+        include_keyframe_cond=False,
+    )
+    sigmas = {name: [1.0, 0.75, 0.5, 0.25, 0.0] for name in ("video", "audio")}
+    plan = prepare_windows(
+        packed,
+        packed["token_tags"],
+        torch.zeros(3, 8),
+        latent_shape=shape,
+        audio_t=audio_t,
+        sigmas=sigmas,
+        overlap=0.08,
+        offset=offset,
+        device=torch.device("cpu"),
+        window_count=3,
+        reuse_workspace=reuse_workspace,
+    )
+    video, audio = torch.zeros(428, 96), torch.zeros(audio_t * 2, 32)
+    calls = 0
+
+    def forward(_model, kwargs, step):
+        nonlocal calls
+        index = calls % 3
+        calls += 1
+        window = plan.windows[index]
+        rows = window.video.stop - window.video.start
+        audio_rows = window.audio.shape[1]
+        return (
+            torch.full((rows, 96), float(index)),
+            (torch.arange(2).float() * 10 + index)[:, None, None]
+            .expand(2, audio_rows, 32)
+            .reshape(-1, 32),
+        )
+
+    def reference(length, ranges):
+        values = []
+        for i in range(length):
+            active = [j for j, (start, stop) in enumerate(ranges) if start <= i < stop]
+            if len(active) == 1:
+                values.append(float(active[0]))
+            else:
+                left, right = active
+                start, stop = ranges[right][0], ranges[left][1]
+                values.append(left + (i - start + 0.5) / (stop - start))
+        return torch.tensor(values)
+
+    expected_video = reference(
+        107, [(s, e) for s, e, _, _ in plan.ranges]
+    ).repeat_interleave(4)
+    expected_audio = reference(audio_t, [(s, e) for _, _, s, e in plan.ranges])
+    previous = None
+    for step in range(4):
+        v, a = plan.predict(forward, None, video, audio, step, None, diagnostics={})
+        torch.testing.assert_close(v, expected_video[:, None].expand_as(v))
+        for channel in range(2):
+            torch.testing.assert_close(
+                a.reshape(2, audio_t, 32)[channel],
+                (expected_audio + 10 * channel)[:, None].expand(audio_t, 32),
+            )
+        if reuse_workspace:
+            pointers = v.data_ptr(), a.data_ptr()
+            assert previous is None or previous == pointers
+            previous = pointers
+    assert calls == 12
