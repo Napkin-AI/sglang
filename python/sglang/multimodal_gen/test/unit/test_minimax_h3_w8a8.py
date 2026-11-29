@@ -179,6 +179,11 @@ def test_dense_swiglu_schema_checks_keyword_abi(monkeypatch):
         )
         w8._dense_swiglu_quant_op.cache_clear()
         assert w8._dense_swiglu_quant_op() is None
+        op._schema = torch._C.parse_schema(
+            signature.replace("Tensor? group_index=None", "Tensor? group_index")
+        )
+        w8._dense_swiglu_quant_op.cache_clear()
+        assert w8._dense_swiglu_quant_op() is None
     finally:
         w8._dense_swiglu_quant_op.cache_clear()
 

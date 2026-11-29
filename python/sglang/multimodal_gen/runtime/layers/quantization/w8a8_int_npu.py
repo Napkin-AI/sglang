@@ -42,6 +42,7 @@ def _dense_swiglu_quant_op():
     )
     if not all(
         name in arguments
+        and arguments[name].has_default_value()
         and arguments[name].default_value is None
         and str(arguments[name].type) == "Optional[Tensor]"
         for name in optional_tensors
@@ -54,6 +55,12 @@ def _dense_swiglu_quant_op():
             ("quant_mode", "int"),
             ("swiglu_mode", "int"),
         )
+    ):
+        return None
+    if any(
+        not argument.has_default_value()
+        for name, argument in arguments.items()
+        if name not in {"x", "activate_left", "quant_mode", "swiglu_mode"}
     ):
         return None
     if len(op._schema.returns) != 2 or any(
