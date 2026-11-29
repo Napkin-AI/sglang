@@ -60,6 +60,9 @@ class LaserAttentionImpl(AttentionImpl):
     ) -> None:
         self.softmax_scale = softmax_scale
         self.crop_before_cast = os.getenv("SGLANG_H3_LASER_CROP_BEFORE_CAST") != "0"
+        self.direct_postprocess = os.getenv("SGLANG_H3_LASER_DIRECT_POSTPROCESS") == "1"
+        if self.direct_postprocess and not self.crop_before_cast:
+            raise ValueError("Direct Laser postprocessing requires crop-before-cast")
 
         # After preprocess input layout should be BNSD.
         self.seqlen_base = 256
@@ -283,6 +286,41 @@ class LaserAttentionImpl(AttentionImpl):
             and bounds[0] == 0
             and bounds[1] == padding_start
         ):
+            if (
+                self.direct_postprocess
+                and padding_start >= self.min_seqlen
+                and query.shape == key.shape == value.shape
+                and query.dtype in (torch.float16, torch.bfloat16)
+            ):
+                # R05: keep the FP16 rescale, then cast only the real output rows.
+                head_dim = query.shape[-1]
+                pre_tokens = self.max_token
+                if padding_start % self.seq_len_pad_base:
+                    pre_tokens = (
+                        padding_start // self.seq_len_pad_base + 1
+                    ) * self.seq_len_pad_base - padding_start
+                q_la, k_la, v_la, qk_scale, value_scale = self._la_preprocess_input(
+                    query[:padding_start].unsqueeze(0),
+                    key[:padding_start].unsqueeze(0),
+                    value[:padding_start].unsqueeze(0),
+                    preserve_bf16_range=True,
+                )
+                _, la_output = self._laser_attention(
+                    q_la,
+                    k_la,
+                    v_la,
+                    q_la.shape[1],
+                    pre_tokens,
+                    self.softmax_scale * qk_scale,
+                )
+                if value_scale != 1.0:
+                    la_output.mul_(value_scale)
+                output = torch.empty_like(query)
+                output[:padding_start].copy_(
+                    la_output[0, :, :padding_start, :head_dim].transpose(0, 1)
+                )
+                output[padding_start:].zero_()
+                return output
             segment = self._forward_dense(
                 query[:padding_start].unsqueeze(0),
                 key[:padding_start].unsqueeze(0),
