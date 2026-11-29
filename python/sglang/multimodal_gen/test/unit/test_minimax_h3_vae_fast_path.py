@@ -38,6 +38,10 @@ from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_video_vae.vae_vit impo
     _autocast_disabled,
     _linear_with_module_dtype,
 )
+from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_video_vae.vit_utils import (
+    apply_rotary_pos_emb,
+    prepare_rotary_pos_emb,
+)
 from sglang.test.kernels.minimax_h3_vae import _h3_install_gate as _install_gate
 from sglang.test.kernels.minimax_h3_vae import _h3_tiny_vae as _tiny_vae
 
@@ -52,6 +56,28 @@ def test_decoder_precision_island_overrides_device_autocast():
         assert torch.is_autocast_enabled("cpu")
     assert actual.dtype == torch.float32
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_npu_rotary_preparation_preserves_consumer_rounding(dtype):
+    class NpuTable(torch.Tensor):
+        @property
+        def device(self):
+            return SimpleNamespace(type="npu")
+
+    angles = torch.linspace(-9, 9, 7 * 8).reshape(1, 7, 1, 8)
+    tables = (angles.cos(), angles.sin())
+    query = torch.linspace(-2, 2, 7 * 2 * 12).reshape(1, 7, 2, 12).to(dtype)
+    expected = apply_rotary_pos_emb(query, tables)
+    prepared = prepare_rotary_pos_emb(
+        tuple(value.as_subclass(NpuTable) for value in tables), dtype=dtype
+    )
+    prepared = tuple(value.as_subclass(torch.Tensor) for value in prepared)
+    assert all(value.dtype == dtype for value in prepared)
+    for _ in range(3):
+        assert torch.equal(apply_rotary_pos_emb(query, prepared), expected)
+        assert all(value.to(dtype).data_ptr() == value.data_ptr() for value in prepared)
+    assert all(value.dtype == torch.float32 for value in tables)
 
 
 def test_adjacent_batches_preserve_complete_sample_order_and_capacity():

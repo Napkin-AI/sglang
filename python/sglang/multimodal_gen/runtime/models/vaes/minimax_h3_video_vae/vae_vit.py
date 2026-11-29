@@ -396,8 +396,9 @@ class ViT3DDecoder(ViTBase):
 
         patch_dims = [latent_T, latent_H, latent_W]
         rotary_dtype = (
-            torch.get_autocast_dtype("cuda")
-            if x.is_cuda and torch.is_autocast_enabled("cuda")
+            torch.get_autocast_dtype(x.device.type)
+            if x.device.type in ("cuda", "npu")
+            and torch.is_autocast_enabled(x.device.type)
             else hidden_states.dtype
         )
         cache_enabled = (

@@ -85,9 +85,11 @@ def prepare_rotary_pos_emb(
     dtype: torch.dtype,
     batch: int = 1,
 ) -> tuple[torch.Tensor, ...]:
-    """Prebuild the native Q/K rotary cache once per ViT decoder forward; its
-    positions cover ``batch`` samples sharing one token grid."""
+    """Prepare consumer-dtype tables and the CUDA native Q/K cache."""
     cos, sin = rotary_pos_emb
+    if cos.device.type == "npu" and dtype in (torch.float16, torch.bfloat16):
+        # Hoist the existing per-block cast after FP32 trigonometry.
+        return cos.to(dtype=dtype), sin.to(dtype=dtype)
     if (
         not cos.is_cuda
         or dtype not in (torch.float16, torch.bfloat16)
