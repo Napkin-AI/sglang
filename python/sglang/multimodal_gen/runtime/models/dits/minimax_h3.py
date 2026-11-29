@@ -2131,6 +2131,17 @@ class MiniMaxH3DiTBlock(nn.Module):
             )
         )
         self.preserve_input_for_cache_dit = False
+        self._npu_fused_modulation = (
+            current_platform.is_npu()
+            and os.getenv("SGLANG_H3_NPU_FUSED_MODULATION") == "1"
+        )
+        if self._npu_fused_modulation:
+            import torch_npu
+
+            if not callable(getattr(torch_npu, "npu_add_rms_norm", None)):
+                raise RuntimeError(
+                    "NPU fused modulation requires the installed dense npu_add_rms_norm ABI"
+                )
 
     def forward(
         self,
@@ -2235,6 +2246,18 @@ class MiniMaxH3DiTBlock(nn.Module):
             return _modulate_gate(
                 residual, gate_mlp, self.mlp(h), combined_indices, dtype=_BF16_DTYPE
             )
+        if self._npu_fused_modulation and self._uses_npu_fused_gate_norm2(
+            residual, h, gate_msa, shift_mlp, scale_mlp, selective_ffn_rows
+        ):
+            # Preserve the BF16 gate product; fused add/norm is a numerical lane.
+            gated = h * gate_msa.index_select(0, combined_indices)
+            normed, residual = self.norm2(gated, residual)
+            h = _modulate_scale_shift(
+                normed, shift_mlp, scale_mlp, combined_indices, dtype=_BF16_DTYPE
+            )
+            return _modulate_gate(
+                residual, gate_mlp, self.mlp(h), combined_indices, dtype=_BF16_DTYPE
+            )
         x = _modulate_gate(
             residual,
             gate_msa,
@@ -2285,6 +2308,34 @@ class MiniMaxH3DiTBlock(nn.Module):
         if active_rows is not None:
             return full_residual.index_copy_(0, active_rows, result)
         return result
+
+    def _uses_npu_fused_gate_norm2(
+        self, residual, branch, gate, shift, scale, selective_rows
+    ):
+        if not self._npu_fused_modulation or not MINIMAX_H3_NORM_MODULATE.is_enabled(
+            self
+        ):
+            return False
+        if (
+            selective_rows is not None
+            or self.preserve_input_for_cache_dit
+            or envs.SGLANG_CACHE_DIT_ENABLED
+            or torch.is_grad_enabled()
+            or torch.compiler.is_compiling()
+            or is_in_breakable_cuda_graph()
+            or _accepts_mxfp8_input(self.mlp.fc1)
+            or not isinstance(self.norm2, RMSNorm)
+            or residual.device.type != "npu"
+            or self.norm2.weight is None
+            or any(
+                t.dtype != _BF16_DTYPE or t.device != residual.device
+                for t in (residual, branch, gate, shift, scale, self.norm2.weight)
+            )
+        ):
+            raise ValueError(
+                "NPU fused modulation requires eager BF16 dense rows, resident RMSNorm weights, no Cache-DiT/selective FFN and no prequantized MXFP8 input"
+            )
+        return True
 
     def _fuses_gate_norm2(
         self,
