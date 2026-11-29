@@ -699,12 +699,16 @@ class MiniMaxH3DecodingStage(DecodingStage):
         streamed_output_path = None
         encoder_audio = None
         if owner_audio is not None:
-            audio_sample_rate = int(owner_audio["sample_rate"])
-            output_audio_waveform = finish_audio(
-                _required_tensor(owner_audio.get("waveform"), "audio_vae.decode"),
-                audio_sample_rate,
-            )
-            encoder_audio = output_audio_waveform[0]
+            try:
+                audio_sample_rate = int(owner_audio["sample_rate"])
+                output_audio_waveform = finish_audio(
+                    _required_tensor(owner_audio.get("waveform"), "audio_vae.decode"),
+                    audio_sample_rate,
+                )
+                encoder_audio = output_audio_waveform[0]
+            except Exception as error:
+                # Peers still need to complete video collectives before AV error sharing.
+                owner_exception = error
         elif audio_job is not None:
             audio_sample_rate = int(self.audio_vae.sample_rate)
             encoder_audio = lambda: audio_job.result()[2]  # noqa: E731
