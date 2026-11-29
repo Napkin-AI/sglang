@@ -56,7 +56,7 @@
     "P05": {
       "status": "PARTIAL_IMPLEMENTATION",
       "branch": "feat/minimax-h3-p05-adaln",
-      "sha": "fe92e89812e078db0cd7f03ed1cc9e7ba175f3ac",
+      "sha": "7d5121505c177f3ea295a64326e348e26e7ec2f7",
       "remote_verified": true,
       "cpu_tests_run": false,
       "hardware_run": false,
