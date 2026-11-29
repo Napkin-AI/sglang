@@ -63,6 +63,11 @@ def _dense_swiglu_quant_op():
         if name not in {"x", "activate_left", "quant_mode", "swiglu_mode"}
     ):
         return None
+    if any(
+        name in arguments and arguments[name].default_value is not None
+        for name in ("dst_type", "round_mode", "activate_dim")
+    ):
+        return None
     if len(op._schema.returns) != 2 or any(
         str(result.type) != "Tensor" for result in op._schema.returns
     ):
