@@ -51,3 +51,58 @@ Omni #10262/#10297 remain optional ABI-dependent work; no imported code.
 
 Task 02 follows Task 01; Tasks 03/04 have not started. Protected correction and
 handoff scope is retained; optional ports are deferred.
+
+## Task 02 — implemented windows, blocked native 12 FPS
+
+`56157d60a9`: `windowing.py`, `stages/denoising.py`, research launcher and existing
+`test_minimax_h3_denoise_loop.py`. New opt-in `SGLANG_H3_WINDOW_COUNT=3`:
+
+- Only deterministic dense eager T2VA, global-local mode, fixed/shifted seams.
+  Existing schedule, conditioning and precision admissions still apply.
+- Two windows retain their original full-latent-time overlap and blend path.
+  Three use `round(F/3 * overlap)` shared latent frames (minimum one) per seam.
+  Centered boundaries shift together deterministically; endpoints remain fixed.
+  No holes, triple overlaps, empty video/audio exclusive regions or nominal-FPS
+  audio splitting. Audio boundaries use actual absolute packed timestamps.
+- Pairwise normalized lerps join disjoint seams. Request-owned optional workspace
+  supports three windows, retaining the existing one-stream lifetime check.
+  Separate branch/layout/RoPE preparation for each window and shifted plan.
+- Geometry receipts include all plans/ranges and overlap units; profiling adds
+  per-seam disagreement, actual overlap counts, packed rows and absolute positions.
+  Launcher forwards count, records count/overlap units and expects 12/10 logical
+  calls for LLLL/GLLL (four updates). Existing all-rank observed counters remain
+  the authority. Two-window 5% needs no new implementation: explicit overlap flag.
+- 19 focused host cases passed (two/three windows, workspace on/off, 4/8 scheduler
+  steps, absolute positions, geometry/admission); six independent weighted blend
+  cases passed (107-frame latent geometry, 603 audio times, +/-5 shifted seams,
+  channel order and four consecutive workspace uses). No device execution.
+- Protected correction review added `842c8611c7`, one host regression proving
+  owner audio postprocess failure reaches shared error handling after video.
+  One passed. Together with the precision regression: 27 selected cases passed.
+
+Native 12 FPS remains BLOCKED, with no runtime flag or readiness claim. Historical
+P07 only audited the same 24-FPS coupled geometry. Rechecked pinned musubi source
+at `073bb0e01953742feb218db3173acc58e22afe02`:
+[packing.py](https://github.com/kohya-ss/musubi-tuner/blob/073bb0e01953742feb218db3173acc58e22afe02/src/musubi_tuner/minimax_h3/packing.py)
+keys temporal stretch/audio geometry into layout;
+[model.py](https://github.com/kohya-ss/musubi-tuner/blob/073bb0e01953742feb218db3173acc58e22afe02/src/musubi_tuner/minimax_h3/model.py)
+uses separate native-position leading temporal bands. This is a different sampler,
+not FlashGen4 acceptance. Gitea docs were readable; source navigation failed, so
+the identical pinned GitHub mirror supplied the inspected implementation.
+
+Our request resolver derives video/audio together at 24 FPS; packed time spans
+encode the 1/4/4/4/4 VAE pattern. Correct 12 FPS needs independently preserved
+audio, band-aware temporal RoPE/cache identity and exact timestamp resampling.
+Existing RIFE is platform-selected, not CUDA-only, but no local approved weights
+or A3 grid_sample/model ABI was established. It returns `2*(N-1)+1` frames,
+materializes source frames, and generic output multiplies FPS; it does not meet
+362-frame/24-FPS delivery automatically. No download or unvalidated silent
+frame-count/FPS substitution was added. Optional 12-FPS architecture work stopped
+at this compatibility gate to protect the correction/handoff reserve.
+
+Tasks 03/04 are not started in this Task 01/02 delivery. No optional Eagle, FIR,
+FIA, allocator, decoder replacement or interpolation-model port was attempted.
+Publication is pending: network sandbox DNS failed; automatic approval review
+rejected escalation twice, requiring explicit authorization for this GitHub
+destination despite the supplied master source contract. Local commits and
+patches are the delivery until a push and remote-head readback succeed.

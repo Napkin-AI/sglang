@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "status": "prepared_not_executed",
+  "branch": "feat/minimax-h3-phase7-runtime",
+  "phase6_sha": "04e3fbec96f51a838f150e02e938ed2000635580",
+  "implementation_sha": "56157d60a934c29eb83e83f4a7f7a345c5f19ca7",
+  "require_clean_source": true,
+  "launcher": "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh",
+  "workload": {
+    "prompt": "A curious raccoon explores a quiet forest in one continuous shot.",
+    "seed": 1101,
+    "requested_seconds": 15,
+    "width": 1344,
+    "height": 768,
+    "output_fps": 24,
+    "output_frames": 362
+  },
+  "reset_experiment_prefixes": [
+    "H3_",
+    "SGLANG_H3_"
+  ],
+  "required_context": [
+    "H3_CHECKPOINT_MANIFEST",
+    "H3_CHECKPOINT_RECEIPT",
+    "H3_CONTAINER",
+    "H3_CONTAINER_REPO",
+    "H3_SOURCE_SHA",
+    "H3_NUM_GPUS",
+    "H3_SP_SIZE",
+    "H3_RING_SIZE",
+    "H3_LASER16",
+    "ASCEND_RT_VISIBLE_DEVICES",
+    "H3_ARTIFACT_PREFIX"
+  ],
+  "explicitly_unset": [
+    "SGLANG_DIFFUSION_SYNC_STAGE_PROFILING",
+    "H3_QUANT_CASE",
+    "H3_QUANT_REFERENCE",
+    "SGLANG_H3_VAE_TILE_SHAPE",
+    "SGLANG_H3_VAE_TILE_MIN_FREE_BYTES"
+  ],
+  "common_c1_env": {
+    "H3_QUALITY": "lossless",
+    "H3_ADALN_ONLINE": "true",
+    "H3_WINDOW_POLICY": "LLLL",
+    "H3_SEAM_POLICY": "shifted",
+    "SGLANG_H3_WINDOW_COUNT": "2",
+    "SGLANG_H3_WINDOW_OVERLAP": "0.08",
+    "SGLANG_H3_WINDOW_WORKSPACE": "1",
+    "SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS": "2",
+    "SGLANG_H3_NPU_FRAME_TRANSFER": "1",
+    "SGLANG_H3_LASER_DIRECT_POSTPROCESS": "1",
+    "SGLANG_H3_NPU_FUSED_MODULATION": "1",
+    "H3_PROFILE": "0",
+    "H3_PROMPT": "A curious raccoon explores a quiet forest in one continuous shot.",
+    "H3_SEED": "1101"
+  },
+  "cases": [
+    {
+      "id": "c1",
+      "launcher_case": "W2",
+      "env": {},
+      "updates": 4,
+      "logical_calls": 8
+    },
+    {
+      "id": "c1-overlap05",
+      "launcher_case": "W2",
+      "env": {
+        "SGLANG_H3_WINDOW_OVERLAP": "0.05"
+      },
+      "updates": 4,
+      "logical_calls": 8
+    },
+    {
+      "id": "three-fixed",
+      "launcher_case": "W2",
+      "env": {
+        "SGLANG_H3_WINDOW_COUNT": "3",
+        "H3_SEAM_POLICY": "fixed"
+      },
+      "updates": 4,
+      "logical_calls": 12
+    },
+    {
+      "id": "three-shifted",
+      "launcher_case": "W2",
+      "env": {
+        "SGLANG_H3_WINDOW_COUNT": "3"
+      },
+      "updates": 4,
+      "logical_calls": 12
+    },
+    {
+      "id": "three-glll",
+      "launcher_case": "W2",
+      "env": {
+        "SGLANG_H3_WINDOW_COUNT": "3",
+        "H3_WINDOW_POLICY": "GLLL"
+      },
+      "updates": 4,
+      "logical_calls": 10
+    }
+  ],
+  "native_control": {
+    "launcher_case": "B0",
+    "use_common_c1_env": false,
+    "env": {
+      "H3_QUALITY": "lossless",
+      "H3_ADALN_ONLINE": "false",
+      "SGLANG_H3_WINDOW_COUNT": "2",
+      "SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS": "0",
+      "H3_PROMPT": "A curious raccoon explores a quiet forest in one continuous shot.",
+      "H3_SEED": "1101"
+    },
+    "updates": 4,
+    "logical_calls": 4
+  },
+  "native_12fps": {
+    "status": "blocked_not_implemented",
+    "reason": "FlashGen4 timebase/band RoPE and exact interpolation delivery contracts not established"
+  },
+  "promotion": "device correctness, complete E2E and multi-prompt human quality pending"
+}
