@@ -1,9 +1,9 @@
-# Phase 6 — Stages 1–2
+# Phase 6 — Stages 1–3
 
-CODE_COMPLETE / DEVICE_VALIDATION_PENDING for compatible Stage 1 combinations and Stage 2 patches. The intermittent stall remains unexplained.
+CODE_COMPLETE / DEVICE_VALIDATION_PENDING for compatible Stage 1 combinations and Stage 2–3 patches. New tile geometry is quality-pending. The intermittent stall remains unexplained.
 Branch: `feat/minimax-h3-final-integration`.
 Base: `a1044672c6607ca80b6e270cc758aa7e8f9a56f9` (verified local P10).
-Scope: `01_INTEGRATION.md` and `02_RUNTIME_FIXES.md`; Stages 3–6 have not been implemented here.
+Scope: `01_INTEGRATION.md` through `03_VAE_OUTPUT.md`; Stages 4–6 have not been implemented here.
 
 | Commit | Changes | Provenance |
 |---|---|---|
@@ -13,10 +13,13 @@ Scope: `01_INTEGRATION.md` and `02_RUNTIME_FIXES.md`; Stages 3–6 have not been
 | `c5593309c9a5e7bce71636253e0173cd147ec587` | Combine topology, online AdaLN, seam policy and Q2 controls; preserve P05 sidecar-builder identity metadata; recipes below | P05/R02 launcher deltas plus narrow integration wiring |
 | `0ae1ae652d3c829e17ee5f56d837893fb2154f49` | Remove duplicate cold AdaLN timestep transfer; reuse opt-in request-owned window fusion buffers; emit per-rank NFE | Source review; workspace adapted from R04 `c2084b8a338e5e48cad08b75ee2b46e7187e2ab8` |
 | `a80be4dfa2b37e57dae518f80eb4557c56e0256b` | Bind launcher/controller receipts to observed source, full device list and all-rank counters; exclude diagnostic timing before aggregation | Stage 2 source-proven receipt defects |
+| `a662891f0d27d3878f5960b1fec1008963ba0ccb` | Stage 2 handoff and comparison gates | Static review only |
+| `8cb102ccbcdb190ad23de671b32e5db60af0fe28` | Opt-in rectangular decoder tiles, group memory admission/fallback and actual tile receipts | Native partition/assembly; P03 receipt schema |
+| `36dd5e7aedc070e6268c43b1d12c09c048b3e463` | Pinned NPU uint8 staging, temporal callback encoding, deferred shared errors, completed-file delivery and bounded worker-save fallback | P03 `b914a582c67f8261abca23ff875f59e746981e03` plus existing encoder/callback infrastructure |
 
 The source branches share base `68e373c50c47492e5860e2d18a9599133ea9c754`.
 Imports contain selected file deltas, not merged independent branch histories.
-R05 modulation fusions, new VAE/output paths, graph replay and owner-only gather are excluded. Replicated decode and eager VAE remain the reference.
+R05 modulation fusions, graph replay and owner-only gather are excluded. Replicated decode and eager VAE remain the reference; Stage 3 geometry and compact output require explicit environment controls.
 
 Native+online, GLLL+online and LLLL+online are reachable. Standalone Q2 is reachable. Native+online+Q2 and windowed+online+Q2 are IMPLEMENTATION_BLOCKED: the existing DiT constructor only admits native online AdaLN together with unquantized or supported online FP8 weights; it rejects W8A8. The launcher rejects this combination before serving. No guard was bypassed.
 
@@ -24,4 +27,4 @@ No Phase 3/5/5.1 server source, `launch.txt` or `source.diff` was recovered: the
 
 Validation: Python AST inspection, scoped Ruff lint/format checks, launcher `bash -n`, embedded Python AST inspection and Git whitespace review. No project code, tests, servers, downloads, benchmarks or profiling were run. No new correctness, media-quality or acceleration claim.
 
-Recipes and future acceptance: [Stage 1](test/manual/minimax_h3_realtime/research/PHASE6_INTEGRATION.md), [Stage 2 findings and comparisons](test/manual/minimax_h3_realtime/research/PHASE6_RUNTIME_FIXES.md). R04 D1 device traces are unavailable locally; no stall root cause or latency gain is established. Resolve the published tip with `git rev-parse HEAD`; the launcher records the source SHA and tracked diff. Next stage, when requested: `03_VAE_OUTPUT.md`.
+Recipes and future acceptance: [Stage 1](test/manual/minimax_h3_realtime/research/PHASE6_INTEGRATION.md), [Stage 2](test/manual/minimax_h3_realtime/research/PHASE6_RUNTIME_FIXES.md), [Stage 3 flags, guards and comparisons](test/manual/minimax_h3_realtime/research/PHASE6_VAE_OUTPUT.md). A measured/admitted `SGLANG_H3_VAE_TILE_MIN_FREE_BYTES` is required before using larger tiles. R04 D1 device traces are unavailable locally; no stall root cause or latency gain is established. Resolve the published tip with `git rev-parse HEAD`; the launcher records the source SHA and tracked diff. Next stage, when requested: `04_ASCEND_PORTS.md`.
