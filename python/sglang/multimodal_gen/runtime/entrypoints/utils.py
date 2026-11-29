@@ -415,8 +415,20 @@ def _cuda_video_ffmpeg_command(
     return command
 
 
+@contextmanager
+def _acquire_video_buffer(device, shape):
+    if device.type == "npu":
+        from .npu_frame_transfer import npu_frame_buffer
+
+        with npu_frame_buffer(shape) as buffer:
+            yield buffer
+    else:
+        with _acquire_cuda_video_buffer(shape) as buffer:
+            yield buffer
+
+
 class CudaVideoEncoder:
-    """Encode [3, T, H, W] CUDA frames in [0, 1] to an MP4 as they arrive.
+    """Encode [3, T, H, W] device frames in [0, 1] as they arrive.
 
     ``write`` only queues the uint8 conversion on the current stream; a writer
     thread stages each chunk in registered host memory and pipes it to ffmpeg,
@@ -446,7 +458,8 @@ class CudaVideoEncoder:
         elsewhere: the writer thread then calls it and starts ffmpeg once it
         returns, and the frames written until then wait in the queue.
         """
-        if not hasattr(os, "memfd_create") or device.type != "cuda":
+        npu = device.type == "npu" and os.getenv("SGLANG_H3_NPU_FRAME_TRANSFER") == "1"
+        if not npu and (not hasattr(os, "memfd_create") or device.type != "cuda"):
             return None
         if os.path.splitext(save_file_path)[1].lower() != ".mp4":
             return None
@@ -567,7 +580,8 @@ class CudaVideoEncoder:
                 f"expected [3, t, {self._height}, {self._width}] frames on "
                 f"{self._device}, got {tuple(frames.shape)} on {frames.device}"
             )
-        stream = torch.cuda.current_stream(frames.device)
+        module = torch.get_device_module(frames.device)
+        stream = module.current_stream(frames.device)
         num_frames = int(frames.shape[1])
         for start in range(0, num_frames, self._chunk_frames):
             end = min(start + self._chunk_frames, num_frames)
@@ -577,7 +591,7 @@ class CudaVideoEncoder:
             ):
                 chunk = (frames[:, start:end] * 255).clamp_(0, 255).to(torch.uint8)
                 chunk = chunk.permute(1, 2, 3, 0).contiguous()
-                ready = torch.cuda.Event()
+                ready = module.Event()
                 ready.record(stream)
             self._put((chunk, ready))
             self._frames_queued += end - start
@@ -640,6 +654,8 @@ class CudaVideoEncoder:
 
     def _pipe_frames(self) -> None:
         frame_bytes = self._height * self._width * 3
+        module = torch.get_device_module(self._device)
+        copy_stream = None
         try:
             if self._write_audio is not None:
                 self._write_audio()
@@ -650,19 +666,19 @@ class CudaVideoEncoder:
             if stdin is None:
                 raise RuntimeError("ffmpeg stdin pipe was not created")
             with (
-                torch.cuda.device(self._device),
-                _acquire_cuda_video_buffer(
-                    (self._chunk_frames, self._height, self._width, 3)
+                module.device(self._device),
+                _acquire_video_buffer(
+                    self._device, (self._chunk_frames, self._height, self._width, 3)
                 ) as (array, frames),
                 memoryview(array).cast("B") as staged,
             ):
-                copy_stream = torch.cuda.Stream()
+                copy_stream = module.Stream()
                 while (item := self._queue.get()) is not None:
                     chunk, ready = item
                     del item
                     count = int(chunk.shape[0])
                     copy_stream.wait_event(ready)
-                    with torch.cuda.stream(copy_stream):
+                    with module.stream(copy_stream):
                         frames[:count].copy_(chunk, non_blocking=True)
                     copy_stream.synchronize()
                     # the copy is done, so the allocator may hand this block out again
@@ -672,6 +688,12 @@ class CudaVideoEncoder:
                     _write_all(stdin.fileno(), staged[: count * frame_bytes])
         except BaseException as exc:
             self._error = exc
+            if copy_stream is not None:
+                # A failed write must not release storage with an outstanding D2H copy.
+                try:
+                    copy_stream.synchronize()
+                except Exception:
+                    pass
             while self._queue.get() is not None:
                 pass
 
@@ -1467,6 +1489,28 @@ def save_outputs(
                         output_compression=output_compression,
                         x264_preset=x264_preset,
                     )
+                if (
+                    not direct_saved
+                    and os.getenv("SGLANG_H3_NPU_FRAME_TRANSFER") == "1"
+                ):
+                    tensor, waveform = _split_sample_audio(sample)
+                    if isinstance(tensor, torch.Tensor) and tensor.device.type == "npu":
+                        from .npu_frame_transfer import NpuFrameStream
+
+                        save_materialized_output(
+                            MaterializedOutput(
+                                sample=tensor,
+                                frames=NpuFrameStream(tensor),
+                                fps=fps,
+                                audio=waveform,
+                            ),
+                            data_type,
+                            save_file_path,
+                            audio_sample_rate=audio_sample_rate,
+                            output_compression=output_compression,
+                            x264_preset=x264_preset,
+                        )
+                        direct_saved = True
                 if direct_saved:
                     if samples_out is not None:
                         samples_out.append(sample)

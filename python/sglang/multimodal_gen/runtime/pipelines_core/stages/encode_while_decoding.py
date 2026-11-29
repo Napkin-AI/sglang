@@ -7,7 +7,6 @@ import os
 from collections.abc import Callable
 
 import torch
-
 from sglang.multimodal_gen.configs.pipeline_configs.base import PipelineConfig
 from sglang.multimodal_gen.configs.task_type import DataType
 from sglang.multimodal_gen.runtime.distributed import (
@@ -71,6 +70,8 @@ class EncodeWhileDecoding:
         finish_frames: Callable[[torch.Tensor], torch.Tensor] | None = None,
         audio=None,
         audio_sample_rate: int | None = None,
+        *,
+        propagate_errors: bool = False,
     ):
         self.save_file_path = save_file_path
         self._batch = batch
@@ -79,6 +80,9 @@ class EncodeWhileDecoding:
         self._audio_sample_rate = audio_sample_rate
         self._encoder = None
         self._failed = False
+        self._propagate_errors = propagate_errors
+        self._error = None
+        self.frame_count = 0
 
     def __call__(self, frames: torch.Tensor) -> None:
         """Encode frames that are [1, 3, t, H, W] in [0, 1] after ``finish_frames``."""
@@ -99,11 +103,16 @@ class EncodeWhileDecoding:
                 if self._encoder is None:
                     self._encoder = self._open(chunk)
                     if self._encoder is None:
+                        if self._propagate_errors:
+                            raise RuntimeError(
+                                "Requested streamed video output is unsupported"
+                            )
                         self._failed = True
                         return
                 self._encoder.write(chunk)
-        except Exception:
-            self._fail()
+                self.frame_count += int(chunk.shape[1])
+        except Exception as error:
+            self._fail(error)
 
     def _open(self, frames: torch.Tensor):
         from sglang.multimodal_gen.runtime.entrypoints.utils import CudaVideoEncoder
@@ -127,11 +136,19 @@ class EncodeWhileDecoding:
     def finish(self) -> list[str] | None:
         """The saved path, or None when the worker has to save the frames instead."""
         if self._failed or self._encoder is None:
+            if self._propagate_errors:
+                raise self._error or RuntimeError("Streamed video produced no frames")
             return None
         try:
+            if self._propagate_errors and self._batch.num_frames != self.frame_count:
+                raise ValueError(
+                    f"Streamed frame count {self.frame_count} differs from requested {self._batch.num_frames}"
+                )
             self._encoder.close()
-        except Exception:
-            self._fail()
+        except Exception as error:
+            self._fail(error)
+            if self._propagate_errors:
+                raise
             return None
         logger.info(f"Output saved to {CYAN}{self.save_file_path}{RESET}")
         return [self.save_file_path]
@@ -140,9 +157,17 @@ class EncodeWhileDecoding:
         if self._encoder is not None:
             self._encoder.abort()
 
-    def _fail(self) -> None:
+    def _fail(self, error: Exception) -> None:
         self._failed = True
-        self.abort()
+        self._error = error
+        try:
+            self.abort()
+        except Exception:
+            if not self._propagate_errors:
+                raise
+        if self._propagate_errors:
+            # Peers must finish decode collectives before the owner shares this error.
+            return
         logger.warning_once(
             "Encoding the video while it decodes failed; saving it after the "
             "decode instead. Enable debug logging for exception details."

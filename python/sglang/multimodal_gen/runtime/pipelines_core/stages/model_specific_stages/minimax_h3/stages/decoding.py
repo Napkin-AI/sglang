@@ -8,7 +8,6 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 
 import torch
-
 from sglang.multimodal_gen.configs.sample.sampling_params import (
     quality_allows,
 )
@@ -34,6 +33,7 @@ from sglang.multimodal_gen.runtime.pipelines_core.stages.base import (
 from sglang.multimodal_gen.runtime.pipelines_core.stages.decoding import DecodingStage
 from sglang.multimodal_gen.runtime.pipelines_core.stages.encode_while_decoding import (
     EncodeWhileDecoding,
+    can_encode_while_decoding,
     streamed_video_output_path,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.stages.validators import (
@@ -441,7 +441,7 @@ class MiniMaxH3DecodingStage(DecodingStage):
     def _share_audio(
         self, audio_payload: dict | None, owner_exception: Exception | None
     ) -> tuple[torch.Tensor, int]:
-        """Broadcast replica rank 0's audio (or its error) within the replica,
+        """Broadcast replica rank 0's audio (or AV output error) within the replica,
         excluding independent DP replicas."""
         replica_group = get_replica_group() if model_parallel_is_initialized() else None
         owner_error = None
@@ -453,7 +453,7 @@ class MiniMaxH3DecodingStage(DecodingStage):
             if owner_exception is not None:
                 raise owner_exception
             raise RuntimeError(
-                f"MiniMax H3 audio decode failed on rank 0: {owner_error}"
+                f"MiniMax H3 AV decode/output failed on rank 0: {owner_error}"
             )
         if replica_group is not None:
             audio_payload = replica_group.broadcast_tensor_dict(audio_payload, src=0)
@@ -660,6 +660,17 @@ class MiniMaxH3DecodingStage(DecodingStage):
         if self.video_vae is None:
             raise RuntimeError("MiniMax H3 tasks require the video_vae output decoder")
         batch_size = int(visual_latent.shape[0])
+        npu_compact = (
+            current_platform.is_npu()
+            and not batch.is_warmup
+            and os.getenv("SGLANG_H3_NPU_FRAME_TRANSFER") == "1"
+        )
+        if npu_compact and not can_encode_while_decoding(
+            batch, server_args, batch_size
+        ):
+            raise ValueError(
+                "NPU compact output requires a single saved video with file-path-only delivery and no output transforms"
+            )
         trace_npu = current_platform.is_npu() and batch.profile and not batch.is_warmup
 
         def finish_audio(waveform: torch.Tensor, sample_rate: int) -> torch.Tensor:
@@ -697,10 +708,9 @@ class MiniMaxH3DecodingStage(DecodingStage):
         elif audio_job is not None:
             audio_sample_rate = int(self.audio_vae.sample_rate)
             encoder_audio = lambda: audio_job.result()[2]  # noqa: E731
-        # Skip frame callbacks when CudaVideoEncoder cannot open the device.
-        if (
-            encoder_audio is not None
-            and current_platform.device_type == "cuda"
+        if encoder_audio is not None and (
+            npu_compact
+            or current_platform.device_type == "cuda"
             and hasattr(os, "memfd_create")
         ):
             streamed_output_path = streamed_video_output_path(
@@ -756,6 +766,7 @@ class MiniMaxH3DecodingStage(DecodingStage):
                         finish_frames,
                         encoder_audio,
                         audio_sample_rate,
+                        propagate_errors=npu_compact,
                     )
                     decode_kwargs["on_frames"] = stream
                 try:
@@ -778,11 +789,24 @@ class MiniMaxH3DecodingStage(DecodingStage):
                         set_forward_context(current_timestep=0, attn_metadata=None),
                     ):
                         decoded = video_decode(visual_decode_latent, **decode_kwargs)
+                    if npu_compact:
+                        # Cancellation checks are collective; callbacks run only on the owner.
+                        self.check_cancelled(batch)
                     # before closing the encoder, whose x264 and mux tail it overlaps
                     if overlap_audio:
                         owner_audio, output_audio_waveform, owner_exception = (
                             self._join_owner_audio(audio_job)
                         )
+                    if npu_compact and stream is not None:
+                        try:
+                            output_file_paths = stream.finish()
+                            logger.info(
+                                "H3 compact output request=%s frames=%d owner_replica_rank=0",
+                                batch.request_id,
+                                stream.frame_count,
+                            )
+                        except Exception as error:
+                            owner_exception = error
                     with maybe_record_function("h3_vae_audio_share", enabled=trace_npu):
                         audio_waveform, audio_sample_rate = self._share_audio(
                             owner_audio, owner_exception
@@ -791,7 +815,7 @@ class MiniMaxH3DecodingStage(DecodingStage):
                         output_audio_waveform = finish_audio(
                             audio_waveform, audio_sample_rate
                         )
-                    if stream is not None:
+                    if stream is not None and not npu_compact:
                         output_file_paths = stream.finish()
                 except BaseException:
                     if stream is not None:
