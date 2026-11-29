@@ -78,6 +78,7 @@ run_c1_case() {
       H3_PROMPT='A curious raccoon explores a quiet forest in one continuous shot.' \
       SGLANG_H3_WINDOW_COUNT=2 SGLANG_H3_WINDOW_OVERLAP=0.08 \
       SGLANG_H3_WINDOW_WORKSPACE=1 SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS=2 \
+      SGLANG_H3_NPU_SWIGLU_QUANT=0 \
       SGLANG_H3_NPU_FRAME_TRANSFER=1 SGLANG_H3_LASER_DIRECT_POSTPROCESS=1 \
       SGLANG_H3_NPU_FUSED_MODULATION=1 "$@" \
       bash "$launcher" W2 "${H3_ARTIFACT_PREFIX:?}/$name"
@@ -124,3 +125,114 @@ Screen native global 12->24 separately before window combinations, including
 all transfers, interpolation, encode/mux and resource costs in client E2E. Any
 CPU/separate-GPU backend must be identified. Require fast-motion/speech/camera/
 fine-detail prompts and human AV/seam/interpolation review before promotion.
+
+## Task 03 — selective INT8, prepared only
+
+Implementation `42cdc9a61b`; run Q0 and quantized candidates from the SAME final
+clean source SHA/checkpoint/placement. Refresh Q0 after every source change.
+Q3 is a numerical lane even if the request quality string is `exact`. Attention
+remains BF16. Start standalone B0, then screen C1 and three-window combinations
+individually; do not run a full cross product. No LightVAE quantization was added.
+
+First inspect the installed source/runtime ABI without launching a model:
+
+```bash
+python3 - <<'PYABI'
+import torch
+import torch_npu
+print('torch:', torch.__version__, 'torch_npu:', torch_npu.__version__)
+for name in ('npu_dequant_swiglu_quant', 'npu_dynamic_quant', 'npu_quant_matmul'):
+    packet = getattr(torch.ops.npu, name, None)
+    print(name, getattr(getattr(packet, 'default', None), '_schema', None))
+PYABI
+```
+
+Compare the installed CANN/TorchNPU versions and schemas to the pinned source
+provenance in PHASE7_CODE_STATE.md. Runtime schema/shape admission is implemented;
+missing/ineligible producer takes the plain path before launch, with zero actual
+producer counts. Once selected, operator errors propagate. The primary
+`npu_swiglu_quant` API's width cap is too small for canonical TP2; this branch uses
+`npu_dequant_swiglu_quant` with no group or dequant/smoothing scales, BF16 input,
+left gate and dynamic INT8. Expected output: [M,K] INT8 + [M] FP32 dequant scale.
+No grouped-MoE ABI, reciprocal-scale assumption or custom kernel was introduced.
+
+After the same-checkout Q0 B0 run, set H3_QUANT_REFERENCE to its exact
+precision-rank-0.json. Keep the Q0 path and all-rank maps as evidence. Generate
+reproducible Q3 recipes from that inventory, without global dimension guesses:
+
+```bash
+python3 - "${H3_QUANT_REFERENCE:?}" "${H3_ARTIFACT_PREFIX:?}" <<'PYRECIPES'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+reference = json.loads(Path(sys.argv[1]).read_text())
+source = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+root = Path(sys.argv[2])
+root.mkdir(parents=True, exist_ok=True)
+env = dict(os.environ, H3_QUANT_REFERENCE=sys.argv[1])
+env.pop('H3_QUANT_ALLOWLIST', None)
+for name, projections in [('fc1', ['mlp.fc1']), ('fc2', ['mlp.fc2']),
+                          ('ffn', ['mlp.fc1', 'mlp.fc2']), ('qkv', ['attn.qkv_proj'])]:
+    subprocess.run([sys.executable,
+        'test/manual/minimax_h3_realtime/research/quantization_cases.py',
+        'Q3', reference['checkpoint_manifest_sha256'], reference['placement'],
+        source, str(root / (name + '.json')), '--allowlist-only',
+        '--projections', *projections], env=env, check=True,
+        stdout=subprocess.DEVNULL)
+PYRECIPES
+# Standalone native controls, in a fresh explicitly reset experiment shell.
+H3_QUANT_CASE=Q3 H3_QUANT_ALLOWLIST="$H3_ARTIFACT_PREFIX/fc2.json" \
+ H3_ADALN_ONLINE=false SGLANG_H3_NPU_SWIGLU_QUANT=0 \
+ bash "$launcher" B0 "$H3_ARTIFACT_PREFIX/fc2-plain"
+H3_QUANT_CASE=Q3 H3_QUANT_ALLOWLIST="$H3_ARTIFACT_PREFIX/fc2.json" \
+ H3_ADALN_ONLINE=false SGLANG_H3_NPU_SWIGLU_QUANT=1 \
+ bash "$launcher" B0 "$H3_ARTIFACT_PREFIX/fc2-fused"
+```
+
+Screen FC1-only and QKV-only with their generated lists and fusion=0, then combine
+only winning projections. For online C1, use the explicit Task 02 run_c1_case
+wrapper, refreshed Q0 in that lane and named overrides:
+
+```bash
+run_c1_case c1-q0 H3_QUANT_CASE=Q0 SGLANG_H3_NPU_SWIGLU_QUANT=0
+# Set H3_QUANT_REFERENCE to this exact same-source/checkpoint/placement Q0 map,
+# regenerate recipe files above, then pass reference explicitly through wrapper.
+run_c1_case c1-fc2-plain H3_QUANT_CASE=Q3 \
+ H3_QUANT_REFERENCE="$H3_QUANT_REFERENCE" \
+ H3_QUANT_ALLOWLIST="$H3_ARTIFACT_PREFIX/fc2.json" SGLANG_H3_NPU_SWIGLU_QUANT=0
+run_c1_case c1-fc2-fused H3_QUANT_CASE=Q3 \
+ H3_QUANT_REFERENCE="$H3_QUANT_REFERENCE" \
+ H3_QUANT_ALLOWLIST="$H3_ARTIFACT_PREFIX/fc2.json" SGLANG_H3_NPU_SWIGLU_QUANT=1
+```
+
+Three-window screening adds SGLANG_H3_WINDOW_COUNT=3 to the otherwise matched
+C1 command after standalone acceptance. Q0/Q2/Q3 W1–W4 are admitted; other
+quantized window cases remain rejected. Online W8A8 must explicitly protect all
+sensitive roots and edge blocks; stale Q0 or partial logical projections fail.
+Fusion=1 needs at least one selected FC2; FC1/QKV-only uses fusion=0.
+
+For shapes, use H3_PROFILE=1 H3_QUANT_CASE=Q0 H3_QUANT_CAPTURE=<existing JSON list
+of 1–32 selected whole projections>. The list must be a diagnostic subset;
+full Q3 lists may exceed this bound. Capture/replay remain diagnostic-only.
+`shapes-rank-*.jsonl` reports true local M/N/K, strides, dtypes, packed video/audio
+rows, request/step and pre-TP-reduce location for every captured forward. The
+bounded replay .safetensors file still saves the first sampled tensors per step;
+it does not imply every window or full M was replayed. Match shape receipts and
+ordered profiler windows; profile actual two/three-window shapes separately.
+
+Require all-rank actual precision/scale/weight format and protected-layer maps,
+`H3 W8A8 producer ... dispatches=...` for selected FC2s, and profiler evidence of
+`npu_dequant_swiglu_quant` followed by quantized GEMM without another activation
+quant at FC2. Zero counts mean no fused producer dispatch. Counts establish
+queued dispatch, not completed kernel correctness. Verify FC2 output remains
+BF16 and TP reduction ordering/ownership matches control. Diagnostics must break
+out activation quant, layout copies, FC1/FC2 GEMMs, SwiGLU, output all-reduce and
+combined producer-to-consumer cost. Event-only matmul timing is insufficient.
+
+Before promotion, compare plain/fused INT8 against BF16 at actual captured shapes
+(including zero and large BF16 inputs); inspect dequant scale convention and
+rounding, pre-codec RGB/PCM, multi-prompt motion/speech/AV sync, E2E and peak HBM.
+All transfers, interpolation if ever added, encoding and mux belong in E2E.
+No source-based speedup or bit-exact assertion. Retain C1/plain INT8 fallback.

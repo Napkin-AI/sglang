@@ -49,7 +49,7 @@ matches; that is a search limit, not proof of absence. SGLang #52547 gate fix
 was inspected and is already represented by frozen NPU gate registration.
 Omni #10262/#10297 remain optional ABI-dependent work; no imported code.
 
-Task 02 follows Task 01; Tasks 03/04 have not started. Protected correction and
+Task 02 follows Task 01; Task 03 is recorded below and Task 04 has not started. Protected correction and
 handoff scope is retained; optional ports are deferred.
 
 ## Task 02 — implemented windows, blocked native 12 FPS
@@ -100,9 +100,80 @@ materializes source frames, and generic output multiplies FPS; it does not meet
 frame-count/FPS substitution was added. Optional 12-FPS architecture work stopped
 at this compatibility gate to protect the correction/handoff reserve.
 
-Tasks 03/04 are not started in this Task 01/02 delivery. No optional Eagle, FIR,
+Tasks 03/04 were not started in the Task 01/02 delivery; Task 03 is recorded below. No optional Eagle, FIR,
 FIA, allocator, decoder replacement or interpolation-model port was attempted.
-Publication is pending: network sandbox DNS failed; automatic approval review
-rejected escalation twice, requiring explicit authorization for this GitHub
-destination despite the supplied master source contract. Local commits and
-patches are the delivery until a push and remote-head readback succeed.
+Task 01/02 publication was initially blocked by sandbox DNS and automatic approval
+review. The user subsequently explicitly approved OrangeRedeng/sglang and this
+branch; remote HEAD was verified at `8b0dda650697d704d04744a56c0f6bf191db043d`.
+Task 03 publication is recorded in the final delivery receipt, after remote verification.
+
+## Task 03 — selective W8A8 and dense producer
+
+Implementation: `42cdc9a61b`; correction `3ecadfbb20` rejects runtime schemas
+with required omitted arguments (focused schema regression passed). Numerical experiments,
+DEVICE_VALIDATION_PENDING. Task 04 is not started.
+
+- Q3 CLI `--projections mlp.fc1|mlp.fc2|attn.qkv_proj|attn.out_proj` plus
+  `--allowlist-only` generates deterministic whole middle-block allowlists from
+  the matching Q0 inventory. Reuses source/checkpoint/placement and complete-stack
+  checks; protected roots and outer 10% of blocks remain floating.
+- Online AdaLN + W8A8 now requires the actual online W8A8 config, native source
+  files, explicit floating `token_refiner`, `final_layer`, `condition_proj`,
+  `adaln_proj`, floating edge blocks and nonempty middle selection. It uses the
+  exact config selector used to instantiate resident linears. AdaLN modules
+  remain omitted and are rebuilt from native floating checkpoint weights.
+  Quantized/unsupported sidecars, missing source and unsafe selection still fail.
+  Existing floating/online FP8 admissions remain intact.
+- Launcher admits Q0/Q2/Q3 with W1–W4, and online Q0/Q2/Q3. Existing dense/eager,
+  schedule, checkpoint, sparse/cache/conditioning guards remain. All ranks still
+  validate actual loaded precision against the requested selection. This enables
+  source-compatible two/three-window + online cases; device acceptance is pending.
+- `SGLANG_H3_NPU_SWIGLU_QUANT=1` is a new opt-in numerical lane, default zero.
+  Only an actually quantized main-block FC2 uses dense `npu_dequant_swiglu_quant`:
+  BF16 contiguous ND 2D input, local K match/alignment, row-parallel input, no bias,
+  eager inference, installed schema matching checked keywords/defaults/returns.
+  Standard left activation consumes H3's [gate, up]. Missing/ineligible ABI or
+  shape falls back BEFORE launch. Operator errors or invalid result layout raise.
+- Diffusion tuple consumer accepts only 2D INT8 plus FP32 per-token scales with
+  BF16 layer output. Delegates to existing SRT dynamic-INT8 tuple GEMM, avoiding
+  a second activation quantization. Original tensor FP16/BF16 path and FC2 TP
+  reduction stay intact; SRT static INT8 and other consumers are unchanged.
+- Per-rank per-request producer dispatch counts distinguish requested flag from
+  actual use, including zero eligible calls. They are dispatch receipts, not
+  device correctness/performance proof. Q0 diagnostic capture now appends true
+  local M/N/K, strides/dtypes and pre-TP-reduce shape for EVERY captured forward,
+  including later windows at the same step. Replay retains only bounded first
+  sampled tensors per rank/step; sampled row counts are not true GEMM M.
+
+### ABI evidence requested by user
+
+Ascend/PyTorch .gitmodules names `https://gitcode.com/ascend/op-plugin.git`;
+its inspected submodule revision is `5760de6f7c5b25a5cdafccce3fbab66cdc116afa`.
+GitCode access timed out; official Ascend GitHub mirror supplied pinned sources:
+
+- [SwiGLU quant wrapper](https://github.com/Ascend/op-plugin/blob/5760de6f7c5b25a5cdafccce3fbab66cdc116afa/op_plugin/ops/opapi/SwigluquantKernelNpuOpApi.cpp):
+  input last dimension <=8192. H3 default FFN 14336 / TP2 gives gate+up width
+  14336, so this primary candidate is ineligible for canonical C1. No column
+  splitting was invented: independently quantizing chunks would change scales.
+- [Dense dequant/SwiGLU wrapper](https://github.com/Ascend/op-plugin/blob/5760de6f7c5b25a5cdafccce3fbab66cdc116afa/op_plugin/ops/opapi/DequantSwigluQuantOpApi.cpp),
+  [API](https://github.com/Ascend/op-plugin/blob/5760de6f7c5b25a5cdafccce3fbab66cdc116afa/docs/zh/custom_APIs/torch_npu/torch_npu-npu_dequant_swiglu_quant.md),
+  [golden tests](https://github.com/Ascend/op-plugin/blob/5760de6f7c5b25a5cdafccce3fbab66cdc116afa/test/test_custom_ops/test_npu_dequant_swiglu_quant.py):
+  BF16, no dequant/smooth/group tensors, INT8 rows and FP32 amax/127 scales.
+  Source ABI verification is distinct from the server's installed TorchNPU/CANN
+  and A3 numerical/runtime validation. `torch_npu` is not installed locally.
+
+Live upstream searches included open/draft SGLang W8A8, Omni H3 INT8,
+vllm-ascend SwiGLU and MindIE-SD quantization. SGLang #44738 already underlies
+this runtime's online adapter; inspected Omni #9413 requires VAE-specific
+loading/adapters. Optional LightVAE quantization is deferred to avoid changing
+FP32 islands and decoder ownership without a narrow accepted adapter. No RMSNorm
+quant fusion was used before AdaLN modulation. No attention quantization, MXFP,
+sparse kernel, new kernel project, installation or model download.
+
+Validation: 19 focused host regressions passed; ten extracted shell admission
+cases passed. Scoped Ruff lint/format, AST, four launcher Python heredocs,
+`bash -n`, Git whitespace checks passed. The initial AdaLN test file pulled a
+socket-based distributed fixture forbidden by the sandbox; pure tests were
+isolated into `test_minimax_h3_w8a8.py` and completed without that fixture.
+No hardware benchmark, target execution or overnight run. All INT8/fusion
+quality, complete E2E, scale/kernel ABI, HCCL and memory acceptance remain open.

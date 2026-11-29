@@ -3,7 +3,7 @@
   "status": "prepared_not_executed",
   "branch": "feat/minimax-h3-phase7-runtime",
   "phase6_sha": "04e3fbec96f51a838f150e02e938ed2000635580",
-  "implementation_sha": "56157d60a934c29eb83e83f4a7f7a345c5f19ca7",
+  "implementation_sha": "3ecadfbb20f08e1c4a8fc422b4326381f9aecf72",
   "require_clean_source": true,
   "launcher": "test/manual/minimax_h3_realtime/research/run_a3_windowing.sh",
   "workload": {
@@ -53,7 +53,8 @@
     "SGLANG_H3_NPU_FUSED_MODULATION": "1",
     "H3_PROFILE": "0",
     "H3_PROMPT": "A curious raccoon explores a quiet forest in one continuous shot.",
-    "H3_SEED": "1101"
+    "H3_SEED": "1101",
+    "SGLANG_H3_NPU_SWIGLU_QUANT": "0"
   },
   "cases": [
     {
@@ -111,7 +112,8 @@
       "SGLANG_H3_WINDOW_COUNT": "2",
       "SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS": "0",
       "H3_PROMPT": "A curious raccoon explores a quiet forest in one continuous shot.",
-      "H3_SEED": "1101"
+      "H3_SEED": "1101",
+      "SGLANG_H3_NPU_SWIGLU_QUANT": "0"
     },
     "updates": 4,
     "logical_calls": 4
@@ -120,5 +122,54 @@
     "status": "blocked_not_implemented",
     "reason": "FlashGen4 timebase/band RoPE and exact interpolation delivery contracts not established"
   },
-  "promotion": "device correctness, complete E2E and multi-prompt human quality pending"
+  "promotion": "device correctness, complete E2E and multi-prompt human quality pending",
+  "task03_implementation_sha": "3ecadfbb20f08e1c4a8fc422b4326381f9aecf72",
+  "selective_int8": {
+    "status": "implemented_device_validation_pending",
+    "source_contract": "fresh matching Q0 source_sha, checkpoint_manifest_sha256 and placement",
+    "recipe_cli": "quantization_cases.py Q3 CHECKPOINT PLACEMENT SOURCE OUTPUT --allowlist-only --projections PROJECTIONS",
+    "projection_screens": [
+      "mlp.fc1",
+      "mlp.fc2",
+      "attn.qkv_proj",
+      "mlp.fc1 mlp.fc2"
+    ],
+    "launcher_cases": [
+      "B0",
+      "W1",
+      "W2",
+      "W3",
+      "W4"
+    ],
+    "window_and_online_cases": [
+      "Q0",
+      "Q2",
+      "Q3"
+    ],
+    "protected": [
+      "token_refiner",
+      "final_layer",
+      "condition_proj",
+      "adaln_proj",
+      "outer 10 percent of blocks"
+    ],
+    "fusion_env": {
+      "SGLANG_H3_NPU_SWIGLU_QUANT": "1"
+    },
+    "fusion_default": "0",
+    "fusion_operator": "npu_dequant_swiglu_quant",
+    "fusion_requires": "selected FC2, BF16 2D contiguous ND input, local K match and 64 alignment, eager inference, schema match",
+    "source_abi_submodule_sha": "5760de6f7c5b25a5cdafccce3fbab66cdc116afa",
+    "actual_dispatch_receipt": "H3 W8A8 producer request=... rank=... operator=... dispatches=...",
+    "shape_diagnostic": "profiled Q0 capture; shapes-rank-*.jsonl reports true local M/N/K for each forward",
+    "diagnostic_excluded_from_latency": true,
+    "lightvae_int8": "deferred",
+    "attention_precision": "BF16",
+    "quality": "numerical_pending",
+    "implementation_commits": [
+      "42cdc9a61b4020360862e6f30fcfb09ef20078fe",
+      "3ecadfbb20f08e1c4a8fc422b4326381f9aecf72"
+    ]
+  },
+  "task02_implementation_sha": "56157d60a934c29eb83e83f4a7f7a345c5f19ca7"
 }
