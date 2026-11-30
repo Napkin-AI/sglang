@@ -6,13 +6,19 @@ Use a fresh shell for each experiment with the existing A5 environment, offline-
 FlashGen4 and LightVAE12. Replace the inline model paths and sparse policy with
 verified values. All cases use 8 A5 NPUs, TP1/SP8 and MXFP8 DiT weights.
 E1 uses latent continuation with one final AV decode; E2–E4 retain temporal
-windowing. These are starting parameters, not a measured best A5 preset.
+windowing. All four commands enable compatible Phase 6/7 AdaLN and output
+optimizations. E2/E3 use the report's fastest measured A3 window geometry (W3,
+LLLL, shifted, overlap .05); E4 uses the same overlap with four windows. The
+combined A5 recipes have not been benchmarked or quality-validated.
 
 ```bash
 export PYTHONPATH="$PWD/python${PYTHONPATH:+:$PYTHONPATH}"
 export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 export SPARSE_CONFIG='{"sparse_type":"rf_v3","precision":"mxfp4","block_size":256,"sparsity":0.6,"skip_first_steps":0,"skip_last_steps":0}'
 export SGLANG_H3_A5_STACK=1 SGLANG_H3_LOG_DENOISE=1
+export SGLANG_H3_NPU_FRAME_TRANSFER=1 SGLANG_H3_NPU_FUSED_MODULATION=1
+export SGLANG_DIFFUSION_ULYSSES_PIPELINE_GROUPS=2
+export SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK=1
 export SGLANG_H3_DENOISE_RUNGS=1000,700,400,150
 ```
 
@@ -26,7 +32,7 @@ sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
   --num-gpus 8 --tp-size 1 --sp-degree 8 --ulysses-degree 8 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
-  --pin-cpu-memory true --minimax-h3-adaln-online false \
+  --pin-cpu-memory true --minimax-h3-adaln-online true \
   --component-quantizations.transformer mxfp8 \
   --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
   --minimax-h3-lightvae-decoder-path /models/LightVAE12 --vae-config.decoder-tile-batch 2 \
@@ -41,12 +47,12 @@ sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h
 ```bash
 export SGLANG_H3_WINDOW_MODE=global-local SGLANG_H3_WINDOW_COUNT=3
 export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
-export SGLANG_H3_WINDOW_WORKSPACE=1
+export SGLANG_H3_WINDOW_WORKSPACE=1 SGLANG_H3_WINDOW_OVERLAP=0.05
 sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
   --num-gpus 8 --tp-size 1 --sp-degree 8 --ulysses-degree 8 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
-  --pin-cpu-memory true --minimax-h3-adaln-online false \
+  --pin-cpu-memory true --minimax-h3-adaln-online true \
   --component-quantizations.transformer mxfp8 \
   --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
   --minimax-h3-lightvae-decoder-path /models/LightVAE12 --vae-config.decoder-tile-batch 2 \
@@ -61,12 +67,12 @@ sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h
 ```bash
 export SGLANG_H3_WINDOW_MODE=global-local SGLANG_H3_WINDOW_COUNT=3
 export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
-export SGLANG_H3_WINDOW_WORKSPACE=1
+export SGLANG_H3_WINDOW_WORKSPACE=1 SGLANG_H3_WINDOW_OVERLAP=0.05
 sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
   --num-gpus 8 --tp-size 1 --sp-degree 8 --ulysses-degree 8 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
-  --pin-cpu-memory true --minimax-h3-adaln-online false \
+  --pin-cpu-memory true --minimax-h3-adaln-online true \
   --component-quantizations.transformer mxfp8 \
   --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
   --minimax-h3-lightvae-decoder-path /models/LightVAE12 --vae-config.decoder-tile-batch 2 \
@@ -81,12 +87,12 @@ sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h
 ```bash
 export SGLANG_H3_WINDOW_MODE=global-local SGLANG_H3_WINDOW_COUNT=4
 export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
-export SGLANG_H3_WINDOW_WORKSPACE=1
+export SGLANG_H3_WINDOW_WORKSPACE=1 SGLANG_H3_WINDOW_OVERLAP=0.05
 sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
   --num-gpus 8 --tp-size 1 --sp-degree 8 --ulysses-degree 8 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
-  --pin-cpu-memory true --minimax-h3-adaln-online false \
+  --pin-cpu-memory true --minimax-h3-adaln-online true \
   --component-quantizations.transformer mxfp8 \
   --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
   --minimax-h3-lightvae-decoder-path /models/LightVAE12 --vae-config.decoder-tile-batch 2 \
@@ -97,7 +103,9 @@ sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h
 ```
 
 Send a T2VA request to model `minimax-h3-a5`, without conditions, with four steps,
-shifts 12/3, seed 1101, `quality="lossless"`, 768p and 16:9. Set
+shifts 12/3, seed 1101, `quality="lossless"`, 768p and 16:9. Use saved-file delivery
+(`save_output=true`, `return_file_paths_only=true`), no raw frames, interpolation
+or upscaling; compact NPU output requires this path. Set
 `target.duration_seconds=15` for E1–E4. E1's native 17n+5 frame grid
 rounds 15 seconds up to 362 frames (15.08 seconds at 24 FPS): three latent chunks,
 four updates per chunk (12 updates/forwards total), one final AV decode/mux.
@@ -107,13 +115,33 @@ the latent continuation path.
 Change `sparsity` in `SPARSE_CONFIG`, window overlap with
 `SGLANG_H3_WINDOW_OVERLAP`, and window count with `SGLANG_H3_WINDOW_COUNT`.
 Use the same accepted RFv3 MXFP4 policy for E1/E3/E4; omit `num_steps` and runtime
-geometry. Window overlap defaults to .08; export `SGLANG_H3_WINDOW_OVERLAP` to
-change it. Media goes under `/results/h3-a5-combined/E1`–`E4`; dispatch receipts and
+geometry. These commands select .05 overlap, which produced 25.84 s median in
+three A3 runs; .15 produced 27.36 s over ten runs and is the report's stability
+candidate. Neither setting establishes A5 quality. Change the overlap export to
+.15 when evaluating that candidate. Media goes under `/results/h3-a5-combined/E1`–`E4`;
+dispatch receipts and
 logs use the server terminal. Per-rank loader precision auditing is omitted from
 these minimal commands. Dense MXFP8 and RFv3 MXFP4 require compatible MindIE-SD support;
 no BF16 or Sparse MIX substitution. Latent guide conditioning on the T2VA/FL2VA
 checkpoint, MXFP8/MXFP4 dispatch, 15-second HBM fit and quality remain unvalidated;
 no A5 latency or quality winner has been measured.
+
+Online AdaLN rebuilds from native-layout merged weights and supports this online
+MXFP8 configuration with the listed protected projections. The NPU MXFP8 adapter
+accepts BF16 activations, so the existing NPU fused modulation path remains legal;
+this does not enable the separate prequantized-tuple fast path. The inherited
+LightVAE rotary cache, NPU RMSNorm/RoPE paths, QKV packing and synchronization
+reductions remain in the branch. Tile batch 2, pinned CPU memory and layerwise
+text-encoder offload are retained. Window workspace reuse is enabled for E2–E4.
+The stage-NaN scan is disabled as in the Phase 7 performance recipe.
+
+The groups=2 setting enables available NPU QKV packing; actual collective head
+pipelining and direct postprocessing in the Phase 7 NPU implementation require
+Laser, so they are not claimed for FA/RFv3. AdaLN memo is separate from online
+AdaLN, is bypassed by its cache, and regressed in the report; it is not enabled.
+Graph capture, rectangular VAE tiles, W8A8-specific fusion and other regressed or
+incompatible experiments are not part of these MXFP8 recipes. No new kernels,
+dependencies or device measurements are introduced.
 
 <p align="center" id="sglangtop">
 <img src="https://raw.githubusercontent.com/sgl-project/sglang/main/assets/logo.png" alt="SGLang" width="400">
