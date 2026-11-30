@@ -24,6 +24,7 @@ if [[ ${1:-} != --inside ]]; then
         SGLANG_H3_LASER_DIRECT_POSTPROCESS SGLANG_H3_NPU_FUSED_MODULATION \
         SGLANG_DIFFUSION_SYNC_STAGE_PROFILING SGLANG_DIFFUSION_DISABLE_STAGE_NAN_CHECK SGLANG_H3_ATTN_DISPATCH_LOG SGLANG_H3_ADALN_MEMO_STATS SGLANG_H3_SELECTIVE_FFN_LOG \
         H3_QUANT_CASE H3_QUANT_REFERENCE H3_QUANT_ALLOWLIST H3_QUANT_CAPTURE H3_QUANT_REPLAY \
+        SGLANG_H3_A5_STACK \
         H3_SERVE_ONLY H3_BIND_HOST H3_LASER_CROP_BEFORE_CAST H3_WINDOW_PARITY H3_GLOBAL_STEPS H3_PROMPT H3_SEED H3_REPEATS H3_PROFILE H3_PIN_CPU_MEMORY H3_NUM_GPUS H3_STARTUP_TIMEOUT H3_REQUEST_TIMEOUT \
         SGLANG_H3_DENOISE_RUNGS SGLANG_H3_WINDOW_OVERLAP SGLANG_H3_WINDOW_COUNT ASCEND_RT_VISIBLE_DEVICES; do
         [[ ! -v "$key" ]] || env_args+=("$key=${!key}")
@@ -179,9 +180,10 @@ for device in "${visible_devices[@]}"; do
     seen_devices[$device]=1
 done
 if [[ -v H3_ATTENTION_BACKEND ]]; then
-    if [[ "$case_id" != B0 || "$devices" != 8 ||
+    if [[ ( "$case_id" != B0 &&
+            ( ${SGLANG_H3_A5_STACK:-0} != 1 || ! "$case_id" =~ ^W[2-4]$ ) ) || "$devices" != 8 ||
         ( "$H3_ATTENTION_BACKEND" != fa && "$H3_ATTENTION_BACKEND" != ascend_sparse_attn ) ]]; then
-        echo "The H08 attention override requires eight-device B0 and fa or ascend_sparse_attn." >&2
+        echo "Attention override requires eight-device B0, or opt-in A5 W2–W4, with fa or ascend_sparse_attn." >&2
         exit 2
     fi
     attention=$H3_ATTENTION_BACKEND
@@ -193,6 +195,13 @@ fi
 if [[ "$attention" == ascend_sparse_attn && ! -v H3_ATTENTION_CONFIG ]]; then
     echo "Supply the sparse policy explicitly, including the dense step counts." >&2
     exit 2
+fi
+if [[ ! ${SGLANG_H3_A5_STACK:-0} =~ ^[01]$ ||
+      ( ${SGLANG_H3_A5_STACK:-0} == 1 &&
+        ( "$devices" != 8 || "$ring" != 1 || "$family" != flashgen4 ||
+          ( "$attention" != fa && "$attention" != ascend_sparse_attn ) ||
+          ( "$case_id" != B0 && ! "$case_id" =~ ^W[2-4]$ ) ) ) ]]; then
+    echo "The A5 stack requires eight devices, Ring1 and FlashGen4 B0/W2–W4." >&2; exit 2
 fi
 output="${2:-/home/swx1199799/h3-a3}-$case_id-$(TZ=Europe/Moscow date +%H%M%S-%Y%m%d)"
 source_root=$(git rev-parse --show-toplevel)
@@ -367,16 +376,23 @@ fi
 export H3_LAUNCH_PLACEMENT="$visible:TP$tp:SP$sp:Ulysses$ulysses:Ring$ring:$attention:pin=${H3_PIN_CPU_MEMORY:-true}:pad=${SGLANG_H3_LASER_SP8_PAD_HEADS:-0}"
 unset SGLANG_H3_QUANT_AUDIT SGLANG_H3_QUANT_CAPTURE SGLANG_H3_QUANT_REPLAY
 if [[ -v H3_QUANT_CASE ]]; then
-    if [[ ( "$case_id" != B0 &&
+    a5_quant=0
+    if [[ ${SGLANG_H3_A5_STACK:-0} == 1 && "$H3_QUANT_CASE" =~ ^(Q0|Q5|Q5_FFN|Q5_ALLOWLIST)$ &&
+          ( "$attention" == fa || "$attention" == ascend_sparse_attn ) ]]; then
+        a5_quant=1
+    fi
+    if [[ ( "$a5_quant" != 1 && (
+        ( "$case_id" != B0 &&
             ( ! "$case_id" =~ ^W[1-4]$ || ! "$H3_QUANT_CASE" =~ ^(Q0|Q2|Q3)$ ) ) ||
-        "$family" == native50 || "$attention" == ascend_sparse_attn ||
-        -v H3_ATTENTION_CONFIG || -v H3_FFN_ACTIVE_FRACTION || -v H3_LASER_CROP_BEFORE_CAST ||
+        "$attention" == ascend_sparse_attn || -v H3_ATTENTION_CONFIG ) ) ||
+        "$family" == native50 || -v H3_FFN_ACTIVE_FRACTION || -v H3_LASER_CROP_BEFORE_CAST ||
         ${H3_WINDOW_PARITY:-0} == 1 ]]; then
-        echo "Quantization requires merged dense eager B0, or W1–W4 with protected Q0/Q2/Q3." >&2
+        echo "Quantization requires the dense research lane, or opt-in A5 Q0/Q5 weights." >&2
         exit 2
     fi
-    if [[ "$H3_QUANT_CASE" =~ ^Q5(_FFN|_ALLOWLIST)?$ && ( "$devices" != 8 || "$attention" != fa ) ]]; then
-        echo "MXFP8 requires eight Ascend 950 devices with dense FA." >&2
+    if [[ "$H3_QUANT_CASE" =~ ^Q5(_FFN|_ALLOWLIST)?$ &&
+          ( "$devices" != 8 || ( "$attention" != fa && "$a5_quant" != 1 ) ) ]]; then
+        echo "MXFP8 requires eight Ascend 950 devices with FA or the opt-in A5 sparse stack." >&2
         exit 2
     fi
     git diff --quiet HEAD || { echo "R02 cases require a clean tracked source checkout." >&2; exit 2; }
@@ -547,6 +563,12 @@ laser_topology = dict(
     configured_padding=configured_padding,
 )
 comparison = dict(
+    a5_stack=os.getenv("SGLANG_H3_A5_STACK", "0") == "1",
+    weight_quantization_requested=(
+        json.loads((out / "quantization-selection.json").read_text())["method"]
+        if (out / "quantization-selection.json").exists() else "bf16"
+    ),
+    attention_policy_requested=json.loads(os.environ["H3_ATTENTION_CONFIG"]) if os.getenv("H3_ATTENTION_CONFIG") else None,
     laser_topology=laser_topology,
     checkpoint_manifest_sha256=served_model.removeprefix("h3-research-"),
     precision="bf16", diagnostic=any(os.getenv(key) == "1" for key in (

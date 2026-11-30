@@ -2,8 +2,11 @@
 """Ascend sparse attention with a shared AscendFA dense executor."""
 
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
+import inspect
 from itertools import pairwise
 from math import isfinite, prod
+import os
 
 import torch
 from mindiesd import sparse_attention
@@ -23,6 +26,16 @@ from sglang.multimodal_gen.runtime.utils.logging_utils import init_logger
 from sglang.multimodal_gen.runtime.utils.profiler import maybe_record_function
 
 logger = init_logger(__name__)
+
+
+@lru_cache(maxsize=1)
+def _require_mxfp4_sparse_provider():
+    required = {"precision", "video_spans", "mxfp4_dst_type_max", "mxfp4_scale_alg"}
+    if not required.issubset(inspect.signature(sparse_attention).parameters):
+        raise RuntimeError(
+            "Installed MindIE-SD lacks the explicit MXFP4 video-span sparse API; "
+            "use the dense control or the existing compatible A5 environment"
+        )
 
 
 class AscendSparseAttentionBackend(AttentionBackend):
@@ -272,6 +285,9 @@ class AscendSparseAttentionImpl(AttentionImpl):
         self.softmax_scale = softmax_scale
         self.causal = causal
         self._is_a5 = torch.npu.get_soc_version() >= 260
+        self._h3_receipts = self._is_a5 and os.getenv("SGLANG_H3_A5_STACK") == "1"
+        self.h3_dispatches = {"dense": 0, "sparse": 0}
+        self.h3_sparse_input = None
         self.inner_precise = 4 if self._is_a5 else 0
         self.packed_trailing_padding = extra_impl_args.get(
             "packed_trailing_padding", False
@@ -343,12 +359,20 @@ class AscendSparseAttentionImpl(AttentionImpl):
             f"{self._dense_backend.__name__}_{config['precision']}"
         ):
             if self._dense_uses_laser:
-                return self._dense_impl.forward(
+                output = self._dense_impl.forward(
                     query, key, value, self._dense_metadata, preserve_bf16_range=True
                 )
-            return self._dense_impl.forward(query, key, value, self._dense_metadata)
+            else:
+                output = self._dense_impl.forward(
+                    query, key, value, self._dense_metadata
+                )
+        if self._h3_receipts:
+            self.h3_dispatches["dense"] += 1
+        return output
 
     def _sparse_attention(self, query, key, value, metadata):
+        if self._h3_receipts and metadata.precision == "mxfp4":
+            _require_mxfp4_sparse_provider()
         if self.causal and metadata.sparse_type in ("rf_v2", "rf_v3"):
             raise ValueError("Rain Fusion does not support causal attention")
         options = dict(
@@ -390,7 +414,7 @@ class AscendSparseAttentionImpl(AttentionImpl):
             f"ascend_sparse_step_{metadata.current_timestep}_"
             f"{metadata.sparse_type}_{metadata.precision}_block_{metadata.block_size}"
         ):
-            return torch.cat(
+            output = torch.cat(
                 [
                     sparse_attention(
                         query[index : index + 1].contiguous(),
@@ -402,6 +426,19 @@ class AscendSparseAttentionImpl(AttentionImpl):
                 ],
                 dim=0,
             )
+        if self._h3_receipts:
+            self.h3_dispatches["sparse"] += query.shape[0]
+            self.h3_sparse_input = dict(
+                provider="mindiesd.sparse_attention",
+                requested_precision=metadata.precision,
+                qkv_dtypes=[str(t.dtype) for t in (query, key, value)],
+                q_shape=list(query.shape),
+                video_spans=metadata.video_spans,
+                mxfp4_scale_alg=metadata.mxfp4_scale_alg,
+                mxfp4_dst_type_max=metadata.mxfp4_dst_type_max,
+                internal_quantized_data_and_scales="provider_owned_unobserved",
+            )
+        return output
 
     def forward(self, query, key, value, attn_metadata):
         if not isinstance(attn_metadata, AscendSparseAttentionMetadata):

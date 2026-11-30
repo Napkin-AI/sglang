@@ -534,6 +534,40 @@ def _high_quality_steps_computation_mask(num_inference_steps: int) -> list[int]:
     return mask
 
 
+def _validate_a5_sparse_policy(server_args, num_steps):
+    from sglang.multimodal_gen.runtime.layers.attention.backends.ascend_sparse_attn import (
+        AscendSparseAttentionMetadataBuilder,
+    )
+
+    config = dict(server_args.attention_backend_config or {})
+    if config.get("sparse_type") != "rf_v3" or config.get("precision") != "mxfp4":
+        raise ValueError("The A5 stack requires explicit RFv3 MXFP4 sparse attention")
+    if server_args.ring_degree != 1 or config.get("block_size", 256) != 256:
+        raise ValueError("A5 MXFP4 video spans require Ring1 and 256-token blocks")
+    if any(
+        key in config
+        for key in (
+            "video_spans",
+            "raw_latent_shape",
+            "patch_size",
+            "txt_len",
+            "num_steps",
+            "current_timestep",
+        )
+    ):
+        raise ValueError(
+            "H3 supplies sparse geometry and timesteps from each actual forward"
+        )
+    metadata = AscendSparseAttentionMetadataBuilder().build(
+        current_timestep=0, num_steps=num_steps, video_spans=[], **config
+    )
+    if (
+        metadata.sparsity == 0
+        or metadata.skip_first_steps + metadata.skip_last_steps >= num_steps
+    ):
+        raise ValueError("The supplied A5 policy has no sparse steps on this schedule")
+
+
 class MiniMaxH3DenoisingStage(DenoisingStage):
     def __init__(
         self,
@@ -785,6 +819,19 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             MINIMAX_H3_TEXT_EMBEDDINGS_EXTRA_KEY,
         )
 
+        a5_stack = os.getenv("SGLANG_H3_A5_STACK", "0")
+        if a5_stack not in ("0", "1"):
+            raise ValueError("SGLANG_H3_A5_STACK must be 0 or 1")
+        if a5_stack == "1":
+            from sglang.srt.hardware_backend.npu.utils import is_ascend_950
+
+            if not current_platform.is_npu() or not is_ascend_950():
+                raise ValueError("The A5 stack requires Ascend 950-class NPUs")
+            backend = (server_args.component_attention_backends or {}).get(
+                "transformer", server_args.attention_backend
+            )
+            if backend == "ascend_sparse_attn" and not batch.is_warmup:
+                _validate_a5_sparse_policy(server_args, batch.num_inference_steps)
         if MINIMAX_H3_TEXT_EMBEDDINGS_EXTRA_KEY in batch.extra:
             for required in (
                 MINIMAX_H3_DENOISE_STATE_EXTRA_KEY,
@@ -993,6 +1040,13 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             num_steps = len(sigmas_video) - 1
             evaluations = 0
             updates = 0
+            a5_dispatches = {}
+            if os.getenv("SGLANG_H3_A5_STACK") == "1":
+                for name, module in model.named_modules():
+                    impl = getattr(module, "_attention_impl", None)
+                    if getattr(impl, "_h3_receipts", False):
+                        a5_dispatches[name] = (impl, dict(impl.h3_dispatches))
+                        impl.h3_sparse_input = None
             producer_counts = {}
             if os.getenv("SGLANG_H3_NPU_SWIGLU_QUANT") == "1":
                 for layer in model.modules():
@@ -1060,6 +1114,11 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             window_policy = None
             window_timestep_bits = None
             if mode is not None:
+                a5_sparse_windows = (
+                    os.getenv("SGLANG_H3_A5_STACK") == "1"
+                    and transformer_backend == "ascend_sparse_attn"
+                    and window_count == 3
+                )
                 if mode not in ("single", "repack", "local", "global-local"):
                     raise ValueError("Invalid SGLANG_H3_WINDOW_MODE")
                 if (
@@ -1077,6 +1136,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     or server_args.minimax_h3_ffn_active_fraction != 1.0
                     or (transformer_backend or "fa").lower()
                     not in ("fa", "laser_attn", "torch_sdpa")
+                    and not a5_sparse_windows
                     or subblock_enabled
                     or attn_metadata is not None
                     and not isinstance(attn_metadata, AscendFAMetadata)
@@ -1445,6 +1505,24 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     renoise_generator=renoise_generator,
                 )
                 if mode is not None or os.getenv("SGLANG_H3_LOG_DENOISE") == "1":
+                    if a5_dispatches:
+                        logger.info(
+                            "H3 A5 attention request=%s rank=%d receipts=%s",
+                            batch.request_id,
+                            get_world_rank(),
+                            {
+                                name: dict(
+                                    dispatches={
+                                        key: impl.h3_dispatches[key] - before[key]
+                                        for key in before
+                                    },
+                                    last_sparse_input=impl.h3_sparse_input,
+                                )
+                                for name, (impl, before) in a5_dispatches.items()
+                            },
+                            main_process_only=False,
+                            local_main_process_only=False,
+                        )
                     if producer_counts:
                         logger.info(
                             "H3 W8A8 producer request=%s rank=%d operator=npu_dequant_swiglu_quant dispatches=%s",
