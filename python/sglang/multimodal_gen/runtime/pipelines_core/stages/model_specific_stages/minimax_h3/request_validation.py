@@ -10,6 +10,7 @@ conditions order is semantic, never reordered).
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -143,15 +144,22 @@ def _validate_target(target: Any, *, profile: MiniMaxH3TaskProfile) -> dict[str,
             raise ValueError(f"{path}.duration_seconds must be a number")
         if duration <= 0:
             raise ValueError(f"{path}.duration_seconds must be positive")
+        max_duration = (
+            30.0
+            if profile.task == MINIMAX_H3_TASK_T2VA
+            and os.getenv("SGLANG_H3_A5_STACK") == "1"
+            and os.getenv("SGLANG_H3_LATENT_CONTINUATION") == "1"
+            else MINIMAX_H3_MAX_DURATION_SECONDS
+        )
         if not (
             MINIMAX_H3_MIN_DURATION_SECONDS
             <= float(duration)
-            <= MINIMAX_H3_MAX_DURATION_SECONDS
+            <= max_duration
         ):
             raise ValueError(
                 f"{path}.duration_seconds must be in "
                 f"[{MINIMAX_H3_MIN_DURATION_SECONDS:g}, "
-                f"{MINIMAX_H3_MAX_DURATION_SECONDS:g}], got {duration}"
+                f"{max_duration:g}], got {duration}"
             )
         out["duration_seconds"] = float(duration)
     return out

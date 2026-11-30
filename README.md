@@ -3,118 +3,117 @@
 ## MiniMax-H3 A5: E1–E4
 
 Use a fresh shell for each experiment with the existing A5 environment, offline-merged
-FlashGen4 and LightVAE12. Replace paths, manifest hash and sparse policy with your
-verified values. Existing audit directories E1–E4 must contain the matching Q5
-`quantization-selection.json`. All cases use 8 A5 NPUs, TP2/SP4 and MXFP8 DiT weights.
+FlashGen4 and LightVAE12. Replace the inline model paths and sparse policy with
+verified values. All cases use 8 A5 NPUs, TP2/SP4 and MXFP8 DiT weights.
+E1 uses latent continuation with one final AV decode; E2–E4 retain temporal
+windowing. These are starting parameters, not a measured best A5 preset.
 
 ```bash
-export MODEL=/models/FlashGen4-merged
-export LIGHTVAE=/models/LightVAE12
-export ID=REPLACE_WITH_VERIFIED_MANIFEST_SHA256
-export SERVED="h3-research-$ID"
-export OUT=/results/h3-a5-combined
 export PYTHONPATH="$PWD/python${PYTHONPATH:+:$PYTHONPATH}"
 export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
 export SPARSE_CONFIG='{"sparse_type":"rf_v3","precision":"mxfp4","block_size":256,"sparsity":0.6,"skip_first_steps":0,"skip_last_steps":0}'
 export SGLANG_H3_A5_STACK=1 SGLANG_H3_LOG_DENOISE=1
-export SGLANG_H3_RESEARCH_FAMILY=flashgen4 SGLANG_H3_RESEARCH_STEPS=4
-export SGLANG_H3_RESEARCH_VIDEO_SHIFT=12 SGLANG_H3_RESEARCH_AUDIO_SHIFT=3
 export SGLANG_H3_DENOISE_RUNGS=1000,700,400,150
-export SGLANG_H3_QUANT_METHOD=mxfp8 SGLANG_H3_QUANT_CHECKPOINT="$ID"
-export SGLANG_H3_QUANT_SOURCE=cd554b25eb08d11671d11425fb2f82b179014ef8
-export SGLANG_H3_QUANT_PLACEMENT="$ASCEND_RT_VISIBLE_DEVICES:TP2:SP4:Ulysses4:Ring1"
 ```
 
-**E1 — MXFP4 sparse server for three sequential RGB continuation chunks:**
+**E1 — MXFP8 weights + MXFP4 sparse latent continuation, 30-second request:**
 
 ```bash
-export SGLANG_H3_QUANT_AUDIT="$OUT/E1"
-export SGLANG_H3_WINDOW_WORKSPACE=0
-sglang serve --model-path "$MODEL" --served-model-name "$SERVED" \
+export SGLANG_H3_LATENT_CONTINUATION=1
+export SGLANG_H3_CONTINUATION_WINDOW_FRAMES=141
+export SGLANG_H3_CONTINUATION_OVERLAP_FRAMES=22
+sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
   --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
   --pin-cpu-memory true --minimax-h3-adaln-online false \
   --component-quantizations.transformer mxfp8 \
   --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
-  --minimax-h3-lightvae-decoder-path "$LIGHTVAE" --vae-config.decoder-tile-batch 2 \
+  --minimax-h3-lightvae-decoder-path /models/LightVAE12 --vae-config.decoder-tile-batch 2 \
   --component-attention-backends video-vae=fa --warmup-steps 4 --warmup-mode server \
   --enable-breakable-cuda-graph false --enable-torch-compile false \
   --attention-backend ascend_sparse_attn --attention-backend-config "$SPARSE_CONFIG" \
-  --output-path "$OUT/E1/server-media"
+  --output-path "/results/h3-a5-combined/E1/server-media"
 ```
 
 **E2 — Dense MXFP8 attention + three windows (4 updates / 12 forwards):**
 
 ```bash
-export SGLANG_H3_QUANT_AUDIT="$OUT/E2"
 export SGLANG_H3_WINDOW_MODE=global-local SGLANG_H3_WINDOW_COUNT=3
 export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
-export SGLANG_H3_WINDOW_OVERLAP=0.08 SGLANG_H3_WINDOW_WORKSPACE=1
-sglang serve --model-path "$MODEL" --served-model-name "$SERVED" \
+export SGLANG_H3_WINDOW_WORKSPACE=1
+sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
   --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
   --pin-cpu-memory true --minimax-h3-adaln-online false \
   --component-quantizations.transformer mxfp8 \
   --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
-  --minimax-h3-lightvae-decoder-path "$LIGHTVAE" --vae-config.decoder-tile-batch 2 \
+  --minimax-h3-lightvae-decoder-path /models/LightVAE12 --vae-config.decoder-tile-batch 2 \
   --component-attention-backends video-vae=fa --warmup-steps 4 --warmup-mode server \
   --enable-breakable-cuda-graph false --enable-torch-compile false \
   --attention-backend fa --attention-backend-config '{"precision":"mxfp8"}' \
-  --output-path "$OUT/E2/server-media"
+  --output-path "/results/h3-a5-combined/E2/server-media"
 ```
 
 **E3 — MXFP4 sparse + three windows (4 updates / 12 forwards):**
 
 ```bash
-export SGLANG_H3_QUANT_AUDIT="$OUT/E3"
 export SGLANG_H3_WINDOW_MODE=global-local SGLANG_H3_WINDOW_COUNT=3
 export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
-export SGLANG_H3_WINDOW_OVERLAP=0.08 SGLANG_H3_WINDOW_WORKSPACE=1
-sglang serve --model-path "$MODEL" --served-model-name "$SERVED" \
+export SGLANG_H3_WINDOW_WORKSPACE=1
+sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
   --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
   --pin-cpu-memory true --minimax-h3-adaln-online false \
   --component-quantizations.transformer mxfp8 \
   --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
-  --minimax-h3-lightvae-decoder-path "$LIGHTVAE" --vae-config.decoder-tile-batch 2 \
+  --minimax-h3-lightvae-decoder-path /models/LightVAE12 --vae-config.decoder-tile-batch 2 \
   --component-attention-backends video-vae=fa --warmup-steps 4 --warmup-mode server \
   --enable-breakable-cuda-graph false --enable-torch-compile false \
   --attention-backend ascend_sparse_attn --attention-backend-config "$SPARSE_CONFIG" \
-  --output-path "$OUT/E3/server-media"
+  --output-path "/results/h3-a5-combined/E3/server-media"
 ```
 
 **E4 — MXFP4 sparse + four windows (4 updates / 16 forwards):**
 
 ```bash
-export SGLANG_H3_QUANT_AUDIT="$OUT/E4"
 export SGLANG_H3_WINDOW_MODE=global-local SGLANG_H3_WINDOW_COUNT=4
 export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
-export SGLANG_H3_WINDOW_OVERLAP=0.08 SGLANG_H3_WINDOW_WORKSPACE=1
-sglang serve --model-path "$MODEL" --served-model-name "$SERVED" \
+export SGLANG_H3_WINDOW_WORKSPACE=1
+sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
   --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
   --pin-cpu-memory true --minimax-h3-adaln-online false \
   --component-quantizations.transformer mxfp8 \
   --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
-  --minimax-h3-lightvae-decoder-path "$LIGHTVAE" --vae-config.decoder-tile-batch 2 \
+  --minimax-h3-lightvae-decoder-path /models/LightVAE12 --vae-config.decoder-tile-batch 2 \
   --component-attention-backends video-vae=fa --warmup-steps 4 --warmup-mode server \
   --enable-breakable-cuda-graph false --enable-torch-compile false \
   --attention-backend ascend_sparse_attn --attention-backend-config "$SPARSE_CONFIG" \
-  --output-path "$OUT/E4/server-media"
+  --output-path "/results/h3-a5-combined/E4/server-media"
 ```
 
-Requests use four steps, shifts 12/3, seed 1101 and 15-second 768p video with
-complete audio. E1 uses the existing RGB continuation client and AV stitcher.
+Send a T2VA request to model `minimax-h3-a5`, without conditions, with four steps,
+shifts 12/3, seed 1101, `quality="lossless"`, 768p and 16:9. Set
+`target.duration_seconds=30` for E1, and 15 for E2–E4. E1's native 17n+5 frame grid
+rounds 30 seconds up to 736 frames (30.67 seconds at 24 FPS): six latent chunks,
+four updates per chunk (24 updates/forwards total), one final AV decode/mux.
+No RGB chunk client or intermediate AV encode/decode is used.
+Server-internal warmup remains native; the first normal 30-second request exercises
+the latent continuation path.
 Change `sparsity` in `SPARSE_CONFIG`, window overlap with
 `SGLANG_H3_WINDOW_OVERLAP`, and window count with `SGLANG_H3_WINDOW_COUNT`.
 Use the same accepted RFv3 MXFP4 policy for E1/E3/E4; omit `num_steps` and runtime
-geometry. Media and precision receipts go under `$OUT/E1`–`$OUT/E4`; logs use the
-server terminal. Dense MXFP8 and RFv3 MXFP4 require compatible MindIE-SD support;
-no BF16 or Sparse MIX substitution. Device validation remains pending.
+geometry. Window overlap defaults to .08; export `SGLANG_H3_WINDOW_OVERLAP` to
+change it. Media goes under `/results/h3-a5-combined/E1`–`E4`; dispatch receipts and
+logs use the server terminal. Per-rank loader precision auditing is omitted from
+these minimal commands. Dense MXFP8 and RFv3 MXFP4 require compatible MindIE-SD support;
+no BF16 or Sparse MIX substitution. Latent guide conditioning on the T2VA/FL2VA
+checkpoint, MXFP8/MXFP4 dispatch, 30-second HBM fit and quality remain unvalidated;
+no A5 latency or quality winner has been measured.
 
 <p align="center" id="sglangtop">
 <img src="https://raw.githubusercontent.com/sgl-project/sglang/main/assets/logo.png" alt="SGLang" width="400">
