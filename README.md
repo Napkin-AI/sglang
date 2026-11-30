@@ -4,7 +4,7 @@
 
 Use a fresh shell for each experiment with the existing A5 environment, offline-merged
 FlashGen4 and LightVAE12. Replace the inline model paths and sparse policy with
-verified values. All cases use 8 A5 NPUs, TP2/SP4 and MXFP8 DiT weights.
+verified values. All cases use 8 A5 NPUs, TP1/SP8 and MXFP8 DiT weights.
 E1 uses latent continuation with one final AV decode; E2–E4 retain temporal
 windowing. These are starting parameters, not a measured best A5 preset.
 
@@ -16,7 +16,7 @@ export SGLANG_H3_A5_STACK=1 SGLANG_H3_LOG_DENOISE=1
 export SGLANG_H3_DENOISE_RUNGS=1000,700,400,150
 ```
 
-**E1 — MXFP8 weights + MXFP4 sparse latent continuation, 30-second request:**
+**E1 — MXFP8 weights + MXFP4 sparse latent continuation, 15-second request:**
 
 ```bash
 export SGLANG_H3_LATENT_CONTINUATION=1
@@ -24,7 +24,7 @@ export SGLANG_H3_CONTINUATION_WINDOW_FRAMES=141
 export SGLANG_H3_CONTINUATION_OVERLAP_FRAMES=22
 sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
-  --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
+  --num-gpus 8 --tp-size 1 --sp-degree 8 --ulysses-degree 8 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
   --pin-cpu-memory true --minimax-h3-adaln-online false \
   --component-quantizations.transformer mxfp8 \
@@ -44,7 +44,7 @@ export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
 export SGLANG_H3_WINDOW_WORKSPACE=1
 sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
-  --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
+  --num-gpus 8 --tp-size 1 --sp-degree 8 --ulysses-degree 8 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
   --pin-cpu-memory true --minimax-h3-adaln-online false \
   --component-quantizations.transformer mxfp8 \
@@ -64,7 +64,7 @@ export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
 export SGLANG_H3_WINDOW_WORKSPACE=1
 sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
-  --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
+  --num-gpus 8 --tp-size 1 --sp-degree 8 --ulysses-degree 8 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
   --pin-cpu-memory true --minimax-h3-adaln-online false \
   --component-quantizations.transformer mxfp8 \
@@ -84,7 +84,7 @@ export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
 export SGLANG_H3_WINDOW_WORKSPACE=1
 sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h3-a5 \
   --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
-  --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
+  --num-gpus 8 --tp-size 1 --sp-degree 8 --ulysses-degree 8 --ring-degree 1 \
   --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
   --pin-cpu-memory true --minimax-h3-adaln-online false \
   --component-quantizations.transformer mxfp8 \
@@ -98,11 +98,11 @@ sglang serve --model-path /models/FlashGen4-merged --served-model-name minimax-h
 
 Send a T2VA request to model `minimax-h3-a5`, without conditions, with four steps,
 shifts 12/3, seed 1101, `quality="lossless"`, 768p and 16:9. Set
-`target.duration_seconds=30` for E1, and 15 for E2–E4. E1's native 17n+5 frame grid
-rounds 30 seconds up to 736 frames (30.67 seconds at 24 FPS): six latent chunks,
-four updates per chunk (24 updates/forwards total), one final AV decode/mux.
+`target.duration_seconds=15` for E1–E4. E1's native 17n+5 frame grid
+rounds 15 seconds up to 362 frames (15.08 seconds at 24 FPS): three latent chunks,
+four updates per chunk (12 updates/forwards total), one final AV decode/mux.
 No RGB chunk client or intermediate AV encode/decode is used.
-Server-internal warmup remains native; the first normal 30-second request exercises
+Server-internal warmup remains native; the first normal 15-second request exercises
 the latent continuation path.
 Change `sparsity` in `SPARSE_CONFIG`, window overlap with
 `SGLANG_H3_WINDOW_OVERLAP`, and window count with `SGLANG_H3_WINDOW_COUNT`.
@@ -112,7 +112,7 @@ change it. Media goes under `/results/h3-a5-combined/E1`–`E4`; dispatch receip
 logs use the server terminal. Per-rank loader precision auditing is omitted from
 these minimal commands. Dense MXFP8 and RFv3 MXFP4 require compatible MindIE-SD support;
 no BF16 or Sparse MIX substitution. Latent guide conditioning on the T2VA/FL2VA
-checkpoint, MXFP8/MXFP4 dispatch, 30-second HBM fit and quality remain unvalidated;
+checkpoint, MXFP8/MXFP4 dispatch, 15-second HBM fit and quality remain unvalidated;
 no A5 latency or quality winner has been measured.
 
 <p align="center" id="sglangtop">
