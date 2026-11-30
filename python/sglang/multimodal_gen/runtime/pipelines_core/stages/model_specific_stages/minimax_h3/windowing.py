@@ -42,10 +42,10 @@ def prepare_windows(
     frame_rows = packed["img_pos"].numel() // frames
     audio_pos = packed["audio_pos"].reshape(-1, audio_t)
     positions = packed["img_position_ids"]
-    if window_count not in (2, 3):
-        raise ValueError("H3 supports two or three temporal windows")
-    if window_count == 3 and (full_window or anchors or cosine):
-        raise ValueError("Three H3 windows require plain fixed/shifted local plans")
+    if window_count not in (2, 3, 4):
+        raise ValueError("H3 supports two, three or four temporal windows")
+    if window_count >= 3 and (full_window or anchors or cosine):
+        raise ValueError("Multiple H3 windows require plain fixed/shifted local plans")
     if full_window:
         ranges = ((0, frames, 0, audio_t),)
         video_ramp = audio_ramp = None
@@ -74,7 +74,10 @@ def prepare_windows(
         video_ramp = _ramp(overlap_frames, device, cosine).repeat_interleave(frame_rows)
         audio_ramp = _ramp(audio_stop - audio_start, device, cosine)
     else:
-        video_ranges = three_window_ranges(frames, overlap, offset)
+        range_builder = (
+            three_window_ranges if window_count == 3 else four_window_ranges
+        )
+        video_ranges = range_builder(frames, overlap, offset)
         video_times = positions[packed["img_pos"][::frame_rows], 0]
         audio_times = positions[audio_pos[0], 0]
         ranges = tuple(
@@ -90,11 +93,18 @@ def prepare_windows(
             )
             for start, stop in video_ranges
         )
-        if not (
-            0 < ranges[1][2] < ranges[0][3] < ranges[2][2] < ranges[1][3] < audio_t
-        ):
+        audio_edges = (
+            [0]
+            + [
+                edge
+                for left, right in zip(ranges, ranges[1:])
+                for edge in (right[2], left[3])
+            ]
+            + [audio_t]
+        )
+        if any(left >= right for left, right in zip(audio_edges, audio_edges[1:])):
             raise ValueError(
-                "Three H3 windows need overlapping audio and positive exclusive regions"
+                "H3 windows need overlapping audio and positive exclusive regions"
             )
         video_ramp = tuple(
             _ramp(left[1] - right[0], device).repeat_interleave(frame_rows)
@@ -205,10 +215,34 @@ def three_window_ranges(frames, overlap, offset=0):
     return ((0, stops[0]), (starts[0], stops[1]), (starts[1], frames))
 
 
+def four_window_ranges(frames, overlap, offset=0):
+    """Four balanced ranges with disjoint seams and nominal F/4 overlap."""
+    if frames < 8 or not math.isfinite(overlap) or not 0 < overlap <= 0.5:
+        raise ValueError(
+            "Four H3 windows require eight frames and overlap in (0, 0.5]"
+        )
+    shared = max(1, round(frames / 4 * overlap))
+    starts = tuple(
+        round(i * frames / 4) + offset - shared // 2 for i in (1, 2, 3)
+    )
+    stops = tuple(start + shared for start in starts)
+    edges = (0, *[edge for pair in zip(starts, stops) for edge in pair], frames)
+    if any(left >= right for left, right in zip(edges, edges[1:])):
+        raise ValueError(
+            "Four H3 windows have empty exclusive regions or triple overlap"
+        )
+    return tuple(zip((0, *starts), (*stops, frames)))
+
+
 def boundary_offsets(frames, overlap, window_count=2):
-    if window_count == 3:
-        ranges = three_window_ranges(frames, overlap)
-        radius = min(max(1, frames // 20), ranges[1][0] - 1, frames - ranges[1][1] - 1)
+    if window_count in (3, 4):
+        range_builder = (
+            three_window_ranges if window_count == 3 else four_window_ranges
+        )
+        ranges = range_builder(frames, overlap)
+        radius = min(
+            max(1, frames // 20), ranges[1][0] - 1, frames - ranges[-2][1] - 1
+        )
         return (0, radius, -radius) if radius > 0 else (0,)
     shared = min(frames - 2, max(1, round(frames * overlap)))
     left = (frames - shared) // 2
@@ -272,7 +306,7 @@ class WindowPredictions:
         self.video_ramp = video_ramp
         self.audio_ramp = audio_ramp
         self.workspace = (
-            WindowWorkspace() if reuse_workspace and len(windows) in (2, 3) else None
+            WindowWorkspace() if reuse_workspace and len(windows) in (2, 3, 4) else None
         )
 
     def predict(
@@ -310,8 +344,8 @@ class WindowPredictions:
         if len(outputs) == 1:
             return outputs[0]
         with maybe_record_function(f"h3_window_s{step}_fusion", enabled=profile):
-            if len(outputs) == 3:
-                return self._fuse_three(outputs, video, audio, diagnostics)
+            if len(outputs) in (3, 4):
+                return self._fuse_multiple(outputs, video, audio, diagnostics)
             (left_video, left_audio), (right_video, right_audio) = outputs
             if diagnostics is not None:
                 diagnostics.update(
@@ -355,7 +389,7 @@ class WindowPredictions:
             )
             return video_prediction, audio_prediction.transpose(0, 1).flatten(0, 1)
 
-    def _fuse_three(self, outputs, video, audio, diagnostics):
+    def _fuse_multiple(self, outputs, video, audio, diagnostics):
         channels = self.windows[0].audio.shape[0]
         videos = [v for v, _ in outputs]
         audios = [
@@ -377,27 +411,19 @@ class WindowPredictions:
         )
         if self.workspace is not None:
             video_out, audio_out = buffers
-            _blend_three_into(videos, self.video_ramp, video_out)
-            _blend_three_into(
+            blend_into = _blend_three_into if len(outputs) == 3 else _blend_four_into
+            blend_into(videos, self.video_ramp, video_out)
+            blend_into(
                 audios,
                 self.audio_ramp,
                 audio_out.view(channels, -1, audio.shape[-1]).transpose(0, 1),
             )
             return video_out, audio_out
-        video_out = _blend(
-            _blend(videos[0], videos[1], self.video_ramp[0]),
-            videos[2],
-            self.video_ramp[1],
-            out=buffers[0],
-        )
-        audio_out = _blend(
-            _blend(audios[0], audios[1], self.audio_ramp[0]),
-            audios[2],
-            self.audio_ramp[1],
-            out=buffers[1].view(channels, -1, audio.shape[-1]).transpose(0, 1)
-            if buffers[1] is not None
-            else None,
-        )
+        video_out, audio_out = videos[0], audios[0]
+        for value, ramp in zip(videos[1:], self.video_ramp):
+            video_out = _blend(video_out, value, ramp)
+        for value, ramp in zip(audios[1:], self.audio_ramp):
+            audio_out = _blend(audio_out, value, ramp)
         # Disjoint seams preserve the exclusive center; each lerp's weights sum to one.
         return video_out, audio_out.transpose(0, 1).flatten(0, 1)
 
@@ -451,6 +477,25 @@ def _blend_three_into(values, ramps, out):
             ramp.reshape(count, *([1] * (out.ndim - 1))),
             out=out[start : start + count],
         )
+    return out
+
+
+def _blend_four_into(values, ramps, out):
+    cursor = 0
+    for index, value in enumerate(values):
+        before = ramps[index - 1].numel() if index else 0
+        after = ramps[index].numel() if index < len(ramps) else 0
+        stop = value.shape[0] - after
+        out[cursor + before : cursor + stop].copy_(value[before:stop])
+        if after:
+            # Disjoint seams use the same FP32 lerp as the nested reference.
+            torch.lerp(
+                value[-after:].float(),
+                values[index + 1][:after].float(),
+                ramps[index].reshape(after, *([1] * (out.ndim - 1))),
+                out=out[cursor + stop : cursor + value.shape[0]],
+            )
+        cursor += stop
     return out
 
 

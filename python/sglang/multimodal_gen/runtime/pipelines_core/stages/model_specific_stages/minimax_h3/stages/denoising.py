@@ -1026,11 +1026,11 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             window_count = (
                 2 if batch.is_warmup else int(os.getenv("SGLANG_H3_WINDOW_COUNT", "2"))
             )
-            if window_count not in (2, 3) or (
-                window_count == 3 and mode != "global-local"
+            if window_count not in (2, 3, 4) or (
+                window_count >= 3 and mode != "global-local"
             ):
                 raise ValueError(
-                    "Three H3 windows require global-local mode; count must be 2 or 3"
+                    "Three/four H3 windows require global-local mode; count must be 2, 3 or 4"
                 )
             parity = (
                 not batch.is_warmup
@@ -1137,7 +1137,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                 a5_sparse_windows = (
                     os.getenv("SGLANG_H3_A5_STACK") == "1"
                     and transformer_backend == "ascend_sparse_attn"
-                    and window_count == 3
+                    and window_count in (3, 4)
                 )
                 if mode not in ("single", "repack", "local", "global-local"):
                     raise ValueError("Invalid SGLANG_H3_WINDOW_MODE")
@@ -1210,9 +1210,9 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         raise ValueError(
                             "H3 seam policies require global-local windowing"
                         )
-                    if window_count == 3 and seam_policy not in ("fixed", "shifted"):
+                    if window_count >= 3 and seam_policy not in ("fixed", "shifted"):
                         raise ValueError(
-                            "Three H3 windows support only fixed/shifted seams"
+                            "Three/four H3 windows support only fixed/shifted seams"
                         )
                     overlap = float(os.getenv("SGLANG_H3_WINDOW_OVERLAP", "0.08"))
                     offsets = (
@@ -1322,7 +1322,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             diagnostics=report,
                         )
                         if report is not None:
-                            if window_count == 3:
+                            if window_count >= 3:
                                 report.update(
                                     ranges=plan.ranges,
                                     offset=offset,
