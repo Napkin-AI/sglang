@@ -1,206 +1,120 @@
 # SGLang: Fast inference for LLMs and multimodal models
 
-## MiniMax-H3: four A5 combined experiments
+## MiniMax-H3 A5: E1–E4
 
-Experimental branch `research/h3-a5-combined`, based on A5 commit `a74b82ca45`.
-Run directly in the existing A5 environment with this checkout mounted. No launcher
-or benchmark framework is needed. Required: 8 Ascend 950/A5 NPUs, compatible
-torch_npu/CANN/MindIE-SD, existing ffmpeg/ffprobe, an **offline-merged FlashGen4**
-checkpoint and **LightVAE12** decoder. The verified manifest's `model` and
-`decoder.path` must point to those local model paths; runtime LoRA is prohibited.
-
-| Experiment | DiT weights | Attention | Temporal execution |
-| --- | --- | --- | --- |
-| E1 | MXFP8, protected conditioning/final projections | MXFP4 RFv3 | Three sequential RGB continuation chunks, existing raw AV stitching |
-| E2 | Same | Dense MXFP8 FA via MindIE-SD | W3, LLLL, shifted, .08; 4 updates / 12 forwards |
-| E3 | Same | MXFP4 RFv3 | W3, LLLL, shifted, .08; 4 updates / 12 forwards |
-| E4 | Same | MXFP4 RFv3 | W4, LLLL, shifted, .08; 4 updates / 16 forwards |
-
-### Setup (same shell for server and client)
-
-Replace the three input paths. Use the **same accepted sparse policy** for E1/E3/E4;
-it must enable all four steps. Its actual MXFP4 scales/provider need device validation.
-The sparse policy file is an existing JSON object with `sparse_type: "rf_v3"`,
-`precision: "mxfp4"`, `block_size: 256`, `sparsity`, accepted scale settings and
-`skip_first_steps: 0`, `skip_last_steps: 0`. Sparse MIX is not MXFP4.
+Use a fresh shell for each experiment with the existing A5 environment, offline-merged
+FlashGen4 and LightVAE12. Replace paths, manifest hash and sparse policy with your
+verified values. Existing audit directories E1–E4 must contain the matching Q5
+`quantization-selection.json`. All cases use 8 A5 NPUs, TP2/SP4 and MXFP8 DiT weights.
 
 ```bash
-set -euo pipefail
-export MANIFEST=/models/flashgen4-manifest.json
-export RECEIPT=/models/flashgen4-verified-receipt.json
-export SPARSE_POLICY=/models/a5-rfv3-mxfp4-policy.json
-export OUT=/tmp/h3-a5-combined-$(date +%Y%m%d-%H%M%S)
-export PROMPT='A curious raccoon explores a garden, with ambient sound.'
-export RESEARCH=test/manual/minimax_h3_realtime/research
-export PYTHONPATH="$PWD/python:$PWD/$RESEARCH${PYTHONPATH:+:$PYTHONPATH}"
-for key in ${!H3_@} ${!SGLANG_@} ${!MINDIE_SD_@}; do unset "$key"; done
+export MODEL=/models/FlashGen4-merged
+export LIGHTVAE=/models/LightVAE12
+export ID=REPLACE_WITH_VERIFIED_MANIFEST_SHA256
+export SERVED="h3-research-$ID"
+export OUT=/results/h3-a5-combined
+export PYTHONPATH="$PWD/python${PYTHONPATH:+:$PYTHONPATH}"
 export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
-identity_env=$(python3 - <<'PY'
-import os, shlex
-from checkpoint_contract import digest, load_verified, model_id
-m = load_verified(os.environ['MANIFEST'], os.environ['RECEIPT'], expected_family='flashgen4')
-if not m['decoder'].get('path'):
-    raise ValueError('Use the verified FlashGen4 + LightVAE12 manifest')
-for key, value in dict(MODEL=m['model'], LIGHTVAE=m['decoder']['path'],
-                       ID=digest(m), SERVED=model_id(digest(m))).items():
-    print('export ' + key + '=' + shlex.quote(value))
-PY
-)
-eval "$identity_env"
-SPARSE_CONFIG=$(python3 - <<'PY'
-import json, os
-p = json.load(open(os.environ['SPARSE_POLICY']))
-if p.pop('num_steps', 4) != 4 or p.get('precision') != 'mxfp4' or p.get('sparse_type') != 'rf_v3':
-    raise ValueError('Use a four-step RFv3 MXFP4 policy')
-if p.get('skip_first_steps', 0) != 0 or p.get('skip_last_steps', 0) != 0:
-    raise ValueError('E1/E3/E4 require sparse attention at every step')
-p.update(skip_first_steps=0, skip_last_steps=0)
-print(json.dumps(p))
-PY
-)
-export SPARSE_CONFIG
+export SPARSE_CONFIG='{"sparse_type":"rf_v3","precision":"mxfp4","block_size":256,"sparsity":0.6,"skip_first_steps":0,"skip_last_steps":0}'
 export SGLANG_H3_A5_STACK=1 SGLANG_H3_LOG_DENOISE=1
 export SGLANG_H3_RESEARCH_FAMILY=flashgen4 SGLANG_H3_RESEARCH_STEPS=4
 export SGLANG_H3_RESEARCH_VIDEO_SHIFT=12 SGLANG_H3_RESEARCH_AUDIO_SHIFT=3
 export SGLANG_H3_DENOISE_RUNGS=1000,700,400,150
 export SGLANG_H3_QUANT_METHOD=mxfp8 SGLANG_H3_QUANT_CHECKPOINT="$ID"
-export SGLANG_H3_QUANT_SOURCE=$(git rev-parse HEAD)
+export SGLANG_H3_QUANT_SOURCE=cd554b25eb08d11671d11425fb2f82b179014ef8
 export SGLANG_H3_QUANT_PLACEMENT="$ASCEND_RT_VISIBLE_DEVICES:TP2:SP4:Ulysses4:Ring1"
-mkdir -p "$OUT"
-printf 'export OUT=%q PROMPT=%q SERVED=%q ID=%q PYTHONPATH=%q\n' \
-  "$OUT" "$PROMPT" "$SERVED" "$ID" "$PYTHONPATH" > "$OUT/client-env.sh"
-echo "Client terminal: source $OUT/client-env.sh"
-python3 "$RESEARCH/quantization_cases.py" Q5 "$ID" "$SGLANG_H3_QUANT_PLACEMENT" \
-  "$SGLANG_H3_QUANT_SOURCE" "$OUT/quantization-selection.json" > "$OUT/weight-selection.txt"
-for experiment in E1 E2 E3 E4; do
-  mkdir "$OUT/$experiment"
-  cp "$OUT/quantization-selection.json" "$OUT/$experiment/"
-done
-common=(--model-path "$MODEL" --served-model-name "$SERVED"
-  --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090
-  --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1
-  --dit-cpu-offload false --component-residency text_encoder=layerwise-offload
-  --pin-cpu-memory true --minimax-h3-adaln-online false
-  --component-quantizations.transformer mxfp8
-  --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj
-  --minimax-h3-lightvae-decoder-path "$LIGHTVAE" --vae-config.decoder-tile-batch 2
-  --component-attention-backends video-vae=fa --warmup-steps 4 --warmup-mode server
-  --enable-breakable-cuda-graph false --enable-torch-compile false)
 ```
 
-### Start one server
-
-Run **one** command below in the setup shell. It occupies that terminal; run the
-client in another terminal after running the printed `source .../client-env.sh`
-command. Stop the server before changing experiments. Per-command window
-variables do not persist into another case. Generic server warmup does not cover
-the real window/chunk workload; use the corresponding client once for warmup
-before recording a measured request (use fresh client output paths).
-
-E1 — sparse RGB continuation server:
+**E1 — MXFP4 sparse server for three sequential RGB continuation chunks:**
 
 ```bash
-SGLANG_H3_QUANT_AUDIT="$OUT/E1" SGLANG_H3_WINDOW_WORKSPACE=0 \
-sglang serve "${common[@]}" --attention-backend ascend_sparse_attn \
-  --attention-backend-config "$SPARSE_CONFIG" --output-path "$OUT/E1/server-media" \
-  2>&1 | tee "$OUT/E1/server.log"
+export SGLANG_H3_QUANT_AUDIT="$OUT/E1"
+export SGLANG_H3_WINDOW_WORKSPACE=0
+sglang serve --model-path "$MODEL" --served-model-name "$SERVED" \
+  --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
+  --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
+  --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
+  --pin-cpu-memory true --minimax-h3-adaln-online false \
+  --component-quantizations.transformer mxfp8 \
+  --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
+  --minimax-h3-lightvae-decoder-path "$LIGHTVAE" --vae-config.decoder-tile-batch 2 \
+  --component-attention-backends video-vae=fa --warmup-steps 4 --warmup-mode server \
+  --enable-breakable-cuda-graph false --enable-torch-compile false \
+  --attention-backend ascend_sparse_attn --attention-backend-config "$SPARSE_CONFIG" \
+  --output-path "$OUT/E1/server-media"
 ```
 
-E2 — **dense** quantized attention, no sparse backend or fallback:
+**E2 — Dense MXFP8 attention + three windows (4 updates / 12 forwards):**
 
 ```bash
-SGLANG_H3_QUANT_AUDIT="$OUT/E2" SGLANG_H3_WINDOW_MODE=global-local \
-SGLANG_H3_WINDOW_COUNT=3 SGLANG_H3_WINDOW_POLICY=LLLL \
-SGLANG_H3_SEAM_POLICY=shifted SGLANG_H3_WINDOW_OVERLAP=0.08 SGLANG_H3_WINDOW_WORKSPACE=1 \
-sglang serve "${common[@]}" --attention-backend fa \
-  --attention-backend-config '{"precision":"mxfp8"}' --output-path "$OUT/E2/server-media" \
-  2>&1 | tee "$OUT/E2/server.log"
+export SGLANG_H3_QUANT_AUDIT="$OUT/E2"
+export SGLANG_H3_WINDOW_MODE=global-local SGLANG_H3_WINDOW_COUNT=3
+export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
+export SGLANG_H3_WINDOW_OVERLAP=0.08 SGLANG_H3_WINDOW_WORKSPACE=1
+sglang serve --model-path "$MODEL" --served-model-name "$SERVED" \
+  --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
+  --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
+  --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
+  --pin-cpu-memory true --minimax-h3-adaln-online false \
+  --component-quantizations.transformer mxfp8 \
+  --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
+  --minimax-h3-lightvae-decoder-path "$LIGHTVAE" --vae-config.decoder-tile-batch 2 \
+  --component-attention-backends video-vae=fa --warmup-steps 4 --warmup-mode server \
+  --enable-breakable-cuda-graph false --enable-torch-compile false \
+  --attention-backend fa --attention-backend-config '{"precision":"mxfp8"}' \
+  --output-path "$OUT/E2/server-media"
 ```
 
-E3 — three sparse windows:
+**E3 — MXFP4 sparse + three windows (4 updates / 12 forwards):**
 
 ```bash
-SGLANG_H3_QUANT_AUDIT="$OUT/E3" SGLANG_H3_WINDOW_MODE=global-local \
-SGLANG_H3_WINDOW_COUNT=3 SGLANG_H3_WINDOW_POLICY=LLLL \
-SGLANG_H3_SEAM_POLICY=shifted SGLANG_H3_WINDOW_OVERLAP=0.08 SGLANG_H3_WINDOW_WORKSPACE=1 \
-sglang serve "${common[@]}" --attention-backend ascend_sparse_attn \
-  --attention-backend-config "$SPARSE_CONFIG" --output-path "$OUT/E3/server-media" \
-  2>&1 | tee "$OUT/E3/server.log"
+export SGLANG_H3_QUANT_AUDIT="$OUT/E3"
+export SGLANG_H3_WINDOW_MODE=global-local SGLANG_H3_WINDOW_COUNT=3
+export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
+export SGLANG_H3_WINDOW_OVERLAP=0.08 SGLANG_H3_WINDOW_WORKSPACE=1
+sglang serve --model-path "$MODEL" --served-model-name "$SERVED" \
+  --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
+  --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
+  --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
+  --pin-cpu-memory true --minimax-h3-adaln-online false \
+  --component-quantizations.transformer mxfp8 \
+  --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
+  --minimax-h3-lightvae-decoder-path "$LIGHTVAE" --vae-config.decoder-tile-batch 2 \
+  --component-attention-backends video-vae=fa --warmup-steps 4 --warmup-mode server \
+  --enable-breakable-cuda-graph false --enable-torch-compile false \
+  --attention-backend ascend_sparse_attn --attention-backend-config "$SPARSE_CONFIG" \
+  --output-path "$OUT/E3/server-media"
 ```
 
-E4 — four sparse windows:
+**E4 — MXFP4 sparse + four windows (4 updates / 16 forwards):**
 
 ```bash
-SGLANG_H3_QUANT_AUDIT="$OUT/E4" SGLANG_H3_WINDOW_MODE=global-local \
-SGLANG_H3_WINDOW_COUNT=4 SGLANG_H3_WINDOW_POLICY=LLLL \
-SGLANG_H3_SEAM_POLICY=shifted SGLANG_H3_WINDOW_OVERLAP=0.08 SGLANG_H3_WINDOW_WORKSPACE=1 \
-sglang serve "${common[@]}" --attention-backend ascend_sparse_attn \
-  --attention-backend-config "$SPARSE_CONFIG" --output-path "$OUT/E4/server-media" \
-  2>&1 | tee "$OUT/E4/server.log"
+export SGLANG_H3_QUANT_AUDIT="$OUT/E4"
+export SGLANG_H3_WINDOW_MODE=global-local SGLANG_H3_WINDOW_COUNT=4
+export SGLANG_H3_WINDOW_POLICY=LLLL SGLANG_H3_SEAM_POLICY=shifted
+export SGLANG_H3_WINDOW_OVERLAP=0.08 SGLANG_H3_WINDOW_WORKSPACE=1
+sglang serve --model-path "$MODEL" --served-model-name "$SERVED" \
+  --model-type diffusion --model-variant fl2va --host 127.0.0.1 --port 30088 --master-port 30090 \
+  --num-gpus 8 --tp-size 2 --sp-degree 4 --ulysses-degree 4 --ring-degree 1 \
+  --dit-cpu-offload false --component-residency text_encoder=layerwise-offload \
+  --pin-cpu-memory true --minimax-h3-adaln-online false \
+  --component-quantizations.transformer mxfp8 \
+  --component-quantization-ignored-layers.transformer token_refiner final_layer condition_proj adaln_proj \
+  --minimax-h3-lightvae-decoder-path "$LIGHTVAE" --vae-config.decoder-tile-batch 2 \
+  --component-attention-backends video-vae=fa --warmup-steps 4 --warmup-mode server \
+  --enable-breakable-cuda-graph false --enable-torch-compile false \
+  --attention-backend ascend_sparse_attn --attention-backend-config "$SPARSE_CONFIG" \
+  --output-path "$OUT/E4/server-media"
 ```
 
-### Generate video with audio
-
-E1 client — existing sequential FL2VA continuation, three chunks, direct AV stitch:
-
-```bash
-python3 - <<'PY' > "$OUT/E1/chunks.json"
-import json, os
-d = dict(family='flashgen4', manifest_sha256=os.environ['ID'])
-print(json.dumps(dict(mode='continuation', duration_s=15, window_frames=124,
-    overlap_frames=1, stitch_raw=True, expected_canvas=[1344, 768], deployment=d,
-    endpoints=[dict(url='http://127.0.0.1:30088', devices=list(range(8)), deployment=d)],
-    request=dict(model=os.environ['SERVED'], prompt=os.environ['PROMPT'], seed=1101,
-        num_inference_steps=4, flow_shift=12, audio_flow_shift=3, quality='lossless',
-        target=dict(short_edge=768, aspect_ratio='16:9')))))
-PY
-python3 test/manual/minimax_h3_realtime/research/h3_chunks.py \
-  "$OUT/E1/chunks.json" --output "$OUT/E1/client"
-```
-
-E2/E3/E4 client — change `EXPERIMENT` to match the running server:
-
-```bash
-export EXPERIMENT=E2
-python3 - <<'PY'
-import json, os, time
-from pathlib import Path
-from threading import Event
-from checkpoint_contract import assert_endpoint, validate_request
-from h3_chunks import Client
-out = Path(os.environ['OUT']) / os.environ['EXPERIMENT'] / 'client'
-out.mkdir(exist_ok=False)
-client = Client('http://127.0.0.1:30088', 1800)
-assert_endpoint(client, os.environ['SERVED'])
-request = dict(model=os.environ['SERVED'], prompt=os.environ['PROMPT'], task='t2va',
-    conditions=[], target=dict(short_edge=768, aspect_ratio='16:9', duration_seconds=15),
-    num_outputs_per_prompt=1, num_inference_steps=4, flow_shift=12, audio_flow_shift=3,
-    seed=1101, quality='lossless')
-validate_request(request, 'flashgen4', os.environ['SERVED'])
-(out / 'request.json').write_text(json.dumps(request, indent=2))
-started = time.perf_counter()
-response = client.generate(request, out / 'video.mp4', Event())
-result = dict(e2e_s=time.perf_counter() - started, response=response)
-(out / 'result.json').write_text(json.dumps(result, indent=2))
-print(json.dumps(result, indent=2))
-PY
-```
-
-Change `sparsity` in the accepted policy JSON and regenerate `SPARSE_CONFIG` to
-change sparsity (higher means more sparsity); keep it identical for E1/E3/E4.
-Change `SGLANG_H3_WINDOW_OVERLAP` for overlap, measured against nominal F/N window
-length, and `SGLANG_H3_WINDOW_COUNT` for 3/4 windows. E1 chunk overlap uses
-`overlap_frames` instead. These four definitions use the values in the table.
-
-Outputs: `$OUT/E*/client/`, server media under `$OUT/E*/server-media/`, logs under
-`$OUT/E*/server.log`, per-rank weight receipts `precision-rank-*.json` beside them.
-Logs retain window geometry, actual update/forward counts and sparse dispatch
-receipts. The FA log must identify `provider=mindiesd, precision=mxfp8` for E2.
-Provider-owned sparse quantized operands/scales are not directly observed by the
-existing receipts. Missing MindIE-SD `quant_attention`/native MXFP8 support blocks
-E2; missing explicit RFv3 MXFP4 video-span support blocks E1/E3/E4. Do not substitute
-BF16 or Sparse MIX. HBM fit, AV quality, dispatch and performance remain unverified;
-no tests, inference, profiling or device checks were run for this branch.
+Requests use four steps, shifts 12/3, seed 1101 and 15-second 768p video with
+complete audio. E1 uses the existing RGB continuation client and AV stitcher.
+Change `sparsity` in `SPARSE_CONFIG`, window overlap with
+`SGLANG_H3_WINDOW_OVERLAP`, and window count with `SGLANG_H3_WINDOW_COUNT`.
+Use the same accepted RFv3 MXFP4 policy for E1/E3/E4; omit `num_steps` and runtime
+geometry. Media and precision receipts go under `$OUT/E1`–`$OUT/E4`; logs use the
+server terminal. Dense MXFP8 and RFv3 MXFP4 require compatible MindIE-SD support;
+no BF16 or Sparse MIX substitution. Device validation remains pending.
 
 <p align="center" id="sglangtop">
 <img src="https://raw.githubusercontent.com/sgl-project/sglang/main/assets/logo.png" alt="SGLang" width="400">
