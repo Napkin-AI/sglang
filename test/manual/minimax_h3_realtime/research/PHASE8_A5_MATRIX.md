@@ -141,6 +141,11 @@ Preserve `comparison.json`, all-rank `precision-rank-*.json`,
 `execution_counts.json`, `denoise.txt`, `npu-smi-*.txt`, samples and `summary.json`.
 `H3 A5 attention ... receipts` in `server.log` separates returned sparse/dense SDK
 calls per layer/rank/request and records the last actual SDK input/geometry.
+Discovery uses `attn_impl` and distinct cached backend instances. Only H3's
+custom attention class uses `_attention_impl`; shared instances are counted
+once. Static review confirmed each window's local `video_spans` reaches
+`_forward_dit` while RoPE IDs retain full-timeline coordinates. FA/sparse
+W2–W4 and Q0/Q5 launcher combinations remain behind the explicit A5 gate.
 Native expects 4 updates/4 forwards; W3 expects 4 updates/12 forwards. RGB has
 three separate four-update requests; preserve its `windows.json`, `chunk-*.json`,
 `result.json` and final MP4. No flags or SDK counters certify native MXFP4 kernels.

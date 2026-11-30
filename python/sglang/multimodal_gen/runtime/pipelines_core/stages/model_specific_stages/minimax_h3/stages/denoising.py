@@ -1042,10 +1042,30 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
             updates = 0
             a5_dispatches = {}
             if os.getenv("SGLANG_H3_A5_STACK") == "1":
+                from sglang.multimodal_gen.runtime.models.dits.minimax_h3 import (
+                    MiniMaxH3Attention,
+                )
+
+                seen_impls = set()
                 for name, module in model.named_modules():
-                    impl = getattr(module, "_attention_impl", None)
-                    if getattr(impl, "_h3_receipts", False):
-                        a5_dispatches[name] = (impl, dict(impl.h3_dispatches))
+                    impl = getattr(module, "attn_impl", None)
+                    if impl is None and isinstance(module, MiniMaxH3Attention):
+                        impl = module._attention_impl
+                    candidates = [(name, impl)]
+                    candidates.extend(
+                        (f"{name}/{backend}", cached)
+                        for backend, cached in getattr(
+                            module, "_attn_impl_by_backend", {}
+                        ).items()
+                    )
+                    for key, impl in candidates:
+                        if (
+                            not getattr(impl, "_h3_receipts", False)
+                            or id(impl) in seen_impls
+                        ):
+                            continue
+                        seen_impls.add(id(impl))
+                        a5_dispatches[key] = (impl, dict(impl.h3_dispatches))
                         impl.h3_sparse_input = None
             producer_counts = {}
             if os.getenv("SGLANG_H3_NPU_SWIGLU_QUANT") == "1":
