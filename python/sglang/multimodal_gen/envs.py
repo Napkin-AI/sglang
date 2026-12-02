@@ -28,7 +28,6 @@ if TYPE_CHECKING:
     SGLANG_DIFFUSION_DEBUG_COSMOS3_MULTIVIEW_SP_CHECK: bool = False
     SGLANG_DIFFUSION_COSMOS3_LIDAR_USE_NATTEN: bool = False
     SGLANG_DIFFUSION_WAN_ANIMATE_2_FP8_REFERENCE_KV: bool = False
-    SGLANG_DIFFUSION_ENABLE_MXFP8_ATTENTION: bool = False
     SGLANG_DIFFUSION_TORCH_PROFILER_DIR: str | None = None
     SGLANG_DIFFUSION_CACHE_ROOT: str = os.path.expanduser("~/.cache/sgl_diffusion")
     SGLANG_DIFFUSION_DISABLE_EARLY_VAE_DECODER_CAST: bool = False
@@ -142,7 +141,6 @@ if TYPE_CHECKING:
     SGLANG_ENABLE_FUSED_QKNORM_ROPE: bool = True
     MINIMAX_H3_VAE_DECODER_VIT_FP32_NORM: bool = True
     MINIMAX_H3_VAE_DECODER_STREAM_TEMPORAL_CAT: bool = True
-    SGLANG_DIFFUSION_MXFP8_FA_HEAD_CHUNK_SIZE: int = 4
     SGLANG_DIFFUSION_FP8_WEIGHT_DEQUANT_CACHE: bool = True
     SGLANG_DIFFUSION_ENABLE_COSMOS3_STEP_MIXED_PRECISION: bool = True
     SGLANG_DIFFUSION_COSMOS3_STEP_MIXED_PRECISION_FIRST_STEPS: int = 3
@@ -260,20 +258,6 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # scales, dequantized one block at a time into the attention buffer.
     "SGLANG_DIFFUSION_WAN_ANIMATE_2_FP8_REFERENCE_KV": _lazy_bool(
         "SGLANG_DIFFUSION_WAN_ANIMATE_2_FP8_REFERENCE_KV", "false"
-    ),
-    # MXFP8 Attention quantization
-    # Applies to both online ``MXFP8Config`` and offline ``ModelSlimConfig`` (W8A8_MXFP8)
-    # Q/K/V are getting offline rotating in case of rotation matrices in quant_config
-    # Otherwise rotation matrix are generating online
-    "SGLANG_DIFFUSION_ENABLE_MXFP8_ATTENTION": _lazy_bool(
-        "SGLANG_DIFFUSION_ENABLE_MXFP8_ATTENTION", "false"
-    ),
-    # Number of attention heads processed by each MXFP8 FA call.
-    # Smaller chunks can improve performance for large head counts
-    # The default value set to 4 is better for video generation
-    # For image generation task depends on image quality and the model config
-    "SGLANG_DIFFUSION_MXFP8_FA_HEAD_CHUNK_SIZE": _lazy_int(
-        "SGLANG_DIFFUSION_MXFP8_FA_HEAD_CHUNK_SIZE", 4
     ),
     # Drop the SP tail-pad attention mask and run dense (unmasked) attention on
     # the padded layout, instead of the packed-varlen path. Applies only when

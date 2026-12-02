@@ -637,14 +637,10 @@ class FluxAttention(torch.nn.Module, AttentionModuleMixin):
                 prefix=f"{prefix}.to_add_out" if prefix else "",
             )
 
-        # TODO Need to create mxfp8 attention scheme and port the code below
-        from sglang.multimodal_gen import envs
-
         quant_description = getattr(quant_config, "quant_description", {})
         self.use_offline_qk_rotation = (
             quant_description.get(f"{prefix}.q_rot") == "FLOAT"
             and quant_description.get(f"{prefix}.k_rot") == "FLOAT"
-            and envs.SGLANG_DIFFUSION_ENABLE_MXFP8_ATTENTION
         )
         if self.use_offline_qk_rotation:
             self.register_buffer(
