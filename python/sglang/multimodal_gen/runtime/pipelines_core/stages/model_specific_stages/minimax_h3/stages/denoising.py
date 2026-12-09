@@ -1227,6 +1227,9 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         if seam_policy in ("shifted", "adaptive")
                         else (0,)
                     )
+                    coordinate_cache = (
+                        {} if os.getenv("SGLANG_H3_PREPOST_CASE") == "P1" else None
+                    )
                     plans = {}
                     for offset in offsets:
                         plan = prepare_windows(
@@ -1245,6 +1248,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             reuse_workspace=os.getenv("SGLANG_H3_WINDOW_WORKSPACE")
                             == "1",
                             window_count=window_count,
+                            coordinate_cache=coordinate_cache,
                         )
                         for window in plan.windows:
                             bits = tuple(entry.fp32_bits for entry in window.timesteps)
