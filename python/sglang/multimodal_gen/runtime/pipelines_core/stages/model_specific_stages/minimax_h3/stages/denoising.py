@@ -1113,7 +1113,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     tensors["cu_seqlens_q"] = kwargs["packed_seq_params"][
                         "cu_seqlens_q"
                     ]
-                    _log_window_parity(batch, "input", step, tensors)
+                    # _log_window_parity(batch, "input", step, tensors)
                 block_total = 0
                 result = self._forward_dit(
                     model,
@@ -1267,7 +1267,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                             _precompute_rope_cache(model, window.branch, device=device)
                         plans[offset] = plan
                     windows = plans[0]
-                    if get_world_rank() == 0:
+                    if False and get_world_rank() == 0:
                         logger.info(
                             "H3 window geometry request=%s count=%d overlap_units=%s plans=%s",
                             batch.request_id,
@@ -1420,12 +1420,12 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                                         for w in plan.windows
                                     ],
                                 )
-                            logger.info(
-                                "H3 seam request=%s step=%d %s",
-                                batch.request_id,
-                                step,
-                                report,
-                            )
+                            #logger.info(
+                            #    "H3 seam request=%s step=%d %s",
+                            #    batch.request_id,
+                            #    step,
+                            #    report,
+                            #)
                         return output
 
             initial_video, initial_audio = _expand_initial_rows(ctx, positive)
@@ -1498,7 +1498,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                 def on_step(_step, _video_rows, _audio_rows):
                     nonlocal updates
                     updates += 1
-                    if parity:
+                    if False and parity:
                         _log_window_parity(
                             batch,
                             "update",
@@ -1535,7 +1535,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                     rollout_ctx=rollout_ctx,
                     renoise_generator=renoise_generator,
                 )
-                if mode is not None or os.getenv("SGLANG_H3_LOG_DENOISE") == "1":
+                if False and (mode is not None or os.getenv("SGLANG_H3_LOG_DENOISE") == "1"):
                     if a5_dispatches:
                         logger.info(
                             "H3 A5 attention request=%s rank=%d receipts=%s",
@@ -1575,7 +1575,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         main_process_only=False,
                         local_main_process_only=False,
                     )
-                    if get_world_rank() == 0:
+                    if False and get_world_rank() == 0:
                         logger.info(
                             "H3 denoise mode=%s scheduler_updates=%d dit_evaluations=%d "
                             "request=%s phase=%s policy=%s seam_policy=%s profiled=%d diagnostic=%d "
@@ -1606,7 +1606,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                         for plan in plans.values()
                         if plan.workspace is not None
                     ]
-                    if workspaces:
+                    if False and workspaces:
                         logger.info(
                             "H3 window workspace request=%s allocations=%d logical_bytes=%d",
                             batch.request_id,
@@ -1617,7 +1617,7 @@ class MiniMaxH3DenoisingStage(DenoisingStage):
                                 for t in workspace.buffers or ()
                             ),
                         )
-                if count_blocks and get_world_rank() == 0:
+                if False and count_blocks and get_world_rank() == 0:
                     logger.info(
                         "H3 block executions request=%s cfg_forwards=%d cache_mounted=%s blocks_per_forward=%s",
                         batch.request_id,

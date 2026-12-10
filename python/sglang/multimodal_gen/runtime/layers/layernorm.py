@@ -506,8 +506,8 @@ class FP32LayerNorm(CustomOp, nn.LayerNorm):
         )
         self._forward_method = self.dispatch_forward()
 
-        if _is_npu and _npu_layer_norm is None:
-            self._forward_method = self.forward_native
+        #if _is_npu and _npu_layer_norm is None:
+        #    self._forward_method = self.forward_native
 
     def _cached_fp32_param(
         self, attr: str, param: torch.Tensor | None, device: torch.device
@@ -556,6 +556,15 @@ class FP32LayerNorm(CustomOp, nn.LayerNorm):
         device = inputs.device
         weight = self._cached_fp32_param("_weight_fp32_cache", self.weight, device)
         bias = self._cached_fp32_param("_bias_fp32_cache", self.bias, device)
+        
+        with torch.autocast(device_type=inputs.device.type, enabled=False):
+            return F.layer_norm(
+                inputs,
+                self.normalized_shape,
+                weight,
+                bias,
+                self.eps,
+            )
 
         output, _, _ = _npu_layer_norm(
             input=inputs,

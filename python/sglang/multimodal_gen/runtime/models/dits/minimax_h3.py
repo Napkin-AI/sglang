@@ -1919,7 +1919,7 @@ class MiniMaxH3Attention(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
         cache, _ = rope_cache
         q_weight, k_weight = self.q_norm.weight, self.k_norm.weight
-        eps = self.q_norm.eps
+        eps = self.q_norm.variance_epsilon
         if (
             qkv.device.type != "npu"
             or self.head_dim != 128
@@ -1932,7 +1932,7 @@ class MiniMaxH3Attention(nn.Module):
             or eps is None
             or not math.isfinite(eps)
             or eps <= 0
-            or eps != self.k_norm.eps
+            or eps != self.k_norm.variance_epsilon
             or qkv.dtype != _BF16_DTYPE
             or any(
                 tensor is None
@@ -2466,7 +2466,7 @@ class MiniMaxH3DiTBlock(nn.Module):
         scale: torch.Tensor,
         indices: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor] | None:
-        weight, eps = self.norm2.weight, self.norm2.eps
+        weight, eps = self.norm2.weight, self.norm2.variance_epsilon
         if (
             not 1 <= residual.shape[-1] <= 7168
             or eps is None
