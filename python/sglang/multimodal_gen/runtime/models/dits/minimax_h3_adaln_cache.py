@@ -8,6 +8,7 @@ import os
 import struct
 from collections import OrderedDict
 from contextlib import ExitStack, contextmanager, nullcontext
+from functools import partial
 from typing import Callable
 
 import msgspec
@@ -27,6 +28,9 @@ from sglang.multimodal_gen.runtime.distributed.parallel_state import (
     get_tp_rank,
     get_world_group,
     world_group_is_initialized,
+)
+from sglang.multimodal_gen.runtime.loader.weight_readers.safetensors_mmap import (
+    on_device_or_cpu,
 )
 from sglang.multimodal_gen.runtime.managers.memory_managers.host_memory_budget import (
     HOST_RESERVE_FRACTION,
@@ -774,17 +778,14 @@ class MiniMaxH3AdalnCache(nn.Module):
         device: torch.device,
     ) -> None:
         with ExitStack() as stack:
-            handles = [
-                stack.enter_context(
-                    safe_open(
-                        f,
-                        framework="pt",
-                        device="cpu" if device.type == "npu" else str(device),
-                    )
+            index = {}
+            load_device = "cpu" if device.type == "npu" else str(device)
+            for f in self.weight_files:
+                handle, _ = on_device_or_cpu(
+                    partial(safe_open, f, framework="pt"), device=load_device
                 )
-                for f in self.weight_files
-            ]
-            index = {name: h for h in handles for name in h.keys()}
+                stack.enter_context(handle)
+                index.update(dict.fromkeys(handle.keys(), handle))
 
             def read_shard(name: str, out_features: int) -> torch.Tensor:
                 if tp_size == 1:

@@ -226,6 +226,15 @@ class Parallel(msgspec.Struct):
             resolvable=True,
         ),
     ] = None
+    lm_head_vp_size: A[
+        int,
+        "Split the LM head's vocabulary across groups of this many consecutive "
+        "GPUs, so each GPU holds and computes only its slice. Currently "
+        "DeepSeek-V4 only. Must divide the TP size, and must divide or be a "
+        "multiple of TP size / attention DP size, the GPUs of one attention "
+        "replica. A multiple makes each group span several replicas, which then "
+        "exchange hidden states. Default 1 (off).",
+    ] = 1
     enable_attn_tp_input_scattered: A[
         bool,
         Arg(
@@ -314,7 +323,11 @@ class Parallel(msgspec.Struct):
     ] = False
     enable_p2p_check: A[
         bool,
-        "Enable P2P check for GPU access, otherwise the p2p access is allowed by default.",
+        Arg(
+            help="Enable P2P check for GPU access, otherwise the p2p access is "
+            "allowed by default.",
+            resolvable=True,
+        ),
     ] = False
 
     # -------------------------------------------------------------------------
@@ -456,3 +469,4 @@ class Parallel(msgspec.Struct):
     attn_cp_group = Derived(doc="The attention context-parallel group.")
     shared_experts_tp_group = Derived(doc=("The shared-expert tensor-parallel group."))
     dcp_group = Derived(doc="The decode context-parallel group.")
+    lm_head_vp_group = Derived(doc="The vocab-parallel LM head group.")

@@ -32,6 +32,7 @@ def decoder_setup(monkeypatch):
         use_npu_tile_geometry=lambda *args, **kwargs: nullcontext(),
     )
     stage = decoding.MiniMaxH3DecodingStage.__new__(decoding.MiniMaxH3DecodingStage)
+    stage.component_name = "video_vae"
     stage.video_vae = video_vae
     stage.audio_vae = SimpleNamespace(sample_rate=32000)
     monkeypatch.setattr(
@@ -54,6 +55,7 @@ def decoder_setup(monkeypatch):
     args = SimpleNamespace(
         disable_autocast=True,
         pipeline_config=SimpleNamespace(
+            light_decoder_path=None,
             vae_config=SimpleNamespace(
                 arch_config=SimpleNamespace(
                     latents_mean=[0, 0, 0], latents_std=[1, 1, 1]
@@ -61,6 +63,7 @@ def decoder_setup(monkeypatch):
             ),
             trim_audio_to_video=False,
             post_decoding=lambda x, _args: x,
+            default_vae_decoder="full",
         ),
     )
     batch = SimpleNamespace(
@@ -159,8 +162,11 @@ def test_overlapped_audio_feeds_the_encoder_and_is_shared_before_it_closes(
     monkeypatch.setattr(decoding, "streamed_video_output_path", lambda *args: "a.mp4")
 
     class Stream:
-        def __init__(self, path, request, finish_frames, audio, sample_rate):
+        def __init__(
+            self, path, request, finish_frames, audio, sample_rate, *, use_nvenc
+        ):
             # the encoder resolves the audio on its own thread
+            assert use_nvenc == decoding.diffusion_envs.SGLANG_USE_NVENC
             assert callable(audio) and sample_rate == 32000
             assert torch.equal(audio(), output_waveform[0])
 
