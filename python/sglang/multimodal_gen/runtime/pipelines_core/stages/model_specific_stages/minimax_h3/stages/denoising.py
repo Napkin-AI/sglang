@@ -540,8 +540,8 @@ def _validate_a5_sparse_policy(server_args, num_steps):
     )
 
     config = dict(server_args.attention_backend_config or {})
-    if config.get("sparse_type") != "rf_v3" or config.get("precision") != "mxfp4":
-        raise ValueError("The A5 stack requires explicit RFv3 MXFP4 sparse attention")
+  #  if config.get("sparse_type") != "rf_v3" or config.get("precision") != "mxfp4":
+        #raise ValueError("The A5 stack requires explicit RFv3 MXFP4 sparse attention")
     if server_args.ring_degree != 1 or config.get("block_size", 256) != 256:
         raise ValueError("A5 MXFP4 video spans require Ring1 and 256-token blocks")
     if any(

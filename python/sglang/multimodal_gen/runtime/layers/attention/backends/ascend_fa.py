@@ -261,6 +261,10 @@ class AscendFABackend(AttentionBackend):
         return AttentionBackendEnum.FA
 
     @staticmethod
+    def get_metadata_cls():
+        return AscendFAMetadata
+
+    @staticmethod
     def get_impl_cls() -> type["AscendFAImpl"]:
         return AscendFAImpl
 

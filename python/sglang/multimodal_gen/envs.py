@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     SGLANG_DIFFUSION_DISABLE_AUTO_RESIDENCY: bool = False
     SGLANG_DIFFUSION_MINIMAX_H3_ADALN_GPU_PLANS: int = 64
     SGLANG_DIFFUSION_MINIMAX_H3_ADALN_FP32: bool = False
+    SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_FUSION: bool = False
     SGLANG_DIFFUSION_MINIMAX_H3_RESIZE_GPU: bool = True
     SGLANG_DIFFUSION_MINIMAX_H3_RESIZE_THREADS: int = 4
     SGLANG_DIFFUSION_CONVROT_INT8_BACKEND: str = "auto"
@@ -356,6 +357,9 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # adaln_proj weights; keep off until an e2e trajectory gate clears it.
     "SGLANG_DIFFUSION_MINIMAX_H3_ADALN_FP32": _lazy_bool(
         "SGLANG_DIFFUSION_MINIMAX_H3_ADALN_FP32"
+    ),
+    "SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_FUSION": _lazy_bool(
+        "SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_FUSION"
     ),
     # MiniMax-H3 image: quantize and LANCZOS-resize the decoded canvas on the
     # GPU (byte-identical to Pillow, verified once per geometry at first use,

@@ -1,0 +1,7 @@
+cache_config:
+  Fn_compute_blocks: 2
+  Bn_compute_blocks: 1
+  residual_diff_threshold: 0.4
+  max_continuous_cached_steps: 4
+  enable_taylorseer: true
+  taylorseer_order: 2

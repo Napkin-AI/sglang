@@ -16,6 +16,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import nullcontext
 from contextvars import ContextVar
+from functools import lru_cache
 from typing import Any
 
 import torch
@@ -427,6 +428,32 @@ def _norm(
     if current_platform.is_npu():
         return RMSNorm(size, eps=eps).to(dtype=dtype)
     return nn.RMSNorm(size, eps=eps, dtype=dtype)
+
+
+@lru_cache(maxsize=None)
+def _load_mindiesd_h3_op(device: torch.device, name: str):
+    soc = torch.npu.get_device_name(device).lower()
+    supported = ("ascend910b", "ascend950")
+    if name == "eagle_split_norm_rope_concat":
+        supported += ("ascend910c", "ascend910_93")
+    if not soc.startswith(supported):
+        return None
+    try:
+        import mindiesd
+    except (ImportError, OSError):
+        logger.warning("MindIE-SD is unavailable for MiniMax-H3 fusion", exc_info=True)
+        return None
+    if name == "indexed_gate_rms_norm_scale_shift":
+        # The public wrapper adapts the arguments to the registered native op.
+        if hasattr(torch.ops.mindiesd, "eagle_indexed_gate_norm_modulate"):
+            op = getattr(mindiesd, name, None)
+        else:
+            op = None
+    else:
+        op = getattr(torch.ops.mindiesd, name, None)
+    if op is None:
+        logger.warning("MindIE-SD operator %s is unavailable", name)
+    return op
 
 
 def _rotate_half(x: torch.Tensor) -> torch.Tensor:
@@ -1719,6 +1746,7 @@ class MiniMaxH3Attention(nn.Module):
         ulysses_active: bool = False,
         ring_active: bool = False,
         x_prequant: tuple[torch.Tensor, torch.Tensor] | None = None,
+        mindiesd_fusion: bool = False,
     ) -> torch.Tensor:
         """x: [T, hidden] packed thd rows -> [T, hidden].
 
@@ -1782,6 +1810,7 @@ class MiniMaxH3Attention(nn.Module):
             subblock_sparse_query_block_mask=subblock_sparse_query_block_mask,
             ulysses_active=ulysses_active,
             ring_active=ring_active,
+            packed_qkv=qkv if mindiesd_fusion else None,
         )
         out, _ = self.out_proj(out)
         return out
@@ -1800,10 +1829,18 @@ class MiniMaxH3Attention(nn.Module):
         subblock_sparse_query_block_mask: torch.Tensor | None,
         ulysses_active: bool,
         ring_active: bool,
+        packed_qkv: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """q/k/v [T, heads, head_dim] -> attention output [T, heads * head_dim]."""
         total = x.shape[0]
-        if rope_cache is None:
+        prepared_qkv = (
+            self._mindiesd_qkv(packed_qkv, rope_cache)
+            if packed_qkv is not None and rope_cache is not None
+            else None
+        )
+        if prepared_qkv is not None:
+            q, k, v = prepared_qkv
+        elif rope_cache is None:
             q, k = _apply_qk_norm(
                 q,
                 k,
@@ -1874,6 +1911,57 @@ class MiniMaxH3Attention(nn.Module):
         else:
             out = _minimax_h3_attention_core_impl(self, q, k, v, **core_kwargs)
         return out.reshape(total, self.num_heads * self.head_dim)
+
+    def _mindiesd_qkv(
+        self,
+        qkv: torch.Tensor,
+        rope_cache: tuple[torch.Tensor, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
+        cache, _ = rope_cache
+        q_weight, k_weight = self.q_norm.weight, self.k_norm.weight
+        eps = self.q_norm.eps
+        if (
+            qkv.device.type != "npu"
+            or self.head_dim != 128
+            or not 1 <= self.num_heads <= 128
+            or not 0 < qkv.numel() <= 2**31 - 1
+            or not qkv.is_contiguous()
+            or cache.ndim != 2
+            or cache.shape[0] != qkv.shape[0]
+            or cache.shape[1] not in (32, 64, 96, 128)
+            or eps is None
+            or not math.isfinite(eps)
+            or eps <= 0
+            or eps != self.k_norm.eps
+            or qkv.dtype != _BF16_DTYPE
+            or any(
+                tensor is None
+                or tensor.dtype != qkv.dtype
+                or tensor.device != qkv.device
+                or not tensor.is_contiguous()
+                for tensor in (cache, q_weight, k_weight)
+            )
+        ):
+            return None
+        op = _load_mindiesd_h3_op(qkv.device, "eagle_split_norm_rope_concat")
+        if op is None:
+            return None
+        # The NPU reference reads consecutive cache rows and ignores positions.
+        cos, sin = (half.contiguous() for half in cache.chunk(2, dim=-1))
+        return op(
+            qkv.view(qkv.shape[0], 3 * self.num_heads, self.head_dim),
+            q_weight,
+            k_weight,
+            cos,
+            sin,
+            [self.num_heads] * 3,
+            norm_type=3,  # weighted per-head RMSNorm
+            rope_type=1,  # HALF / NeoX
+            rotary_dim=cache.shape[1],
+            eps=eps,
+            output_bnsd=False,
+            norm_out_fp32=False,
+        )
 
     _attend_eager = torch.compiler.disable(_attend)
 
@@ -2220,6 +2308,11 @@ class MiniMaxH3DiTBlock(nn.Module):
                 dtype=_BF16_DTYPE,
                 fused=MINIMAX_H3_NORM_MODULATE.is_enabled(self),
             )
+        mindiesd_fusion = (
+            x.device.type == "npu"
+            and envs.SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_FUSION
+            and MINIMAX_H3_NORM_MODULATE.is_enabled(self)
+        )
         profile_scope = nullcontext()
         if (
             current_platform.is_npu()
@@ -2240,12 +2333,22 @@ class MiniMaxH3DiTBlock(nn.Module):
                 subblock_sparse_query_block_mask=subblock_sparse_query_block_mask,
                 ulysses_active=ulysses_active,
                 ring_active=ring_active,
+                mindiesd_fusion=mindiesd_fusion,
             )
         active_rows = None
         if selective_ffn_rows is not None:
             protected = max(1, (self.num_layers + 9) // 10)
             if protected <= self.layer_index < self.num_layers - protected:
                 active_rows = selective_ffn_rows[self.layer_index % 4]
+        if mindiesd_fusion and selective_ffn_rows is None:
+            fused = self._mindiesd_gate_norm2(
+                residual, gate_msa, h, shift_mlp, scale_mlp, combined_indices
+            )
+            if fused is not None:
+                residual, h = fused
+                return _modulate_gate(
+                    residual, gate_mlp, self.mlp(h), combined_indices, dtype=_BF16_DTYPE
+                )
         if active_rows is None and self._fuses_gate_norm2(
             residual, gate_msa, h, shift_mlp, scale_mlp, combined_indices
         ):
@@ -2353,6 +2456,46 @@ class MiniMaxH3DiTBlock(nn.Module):
                 "NPU fused modulation requires eager BF16 dense rows, resident RMSNorm weights, no Cache-DiT/selective FFN and no prequantized MXFP8 input"
             )
         return True
+
+    def _mindiesd_gate_norm2(
+        self,
+        residual: torch.Tensor,
+        gate: torch.Tensor,
+        branch: torch.Tensor,
+        shift: torch.Tensor,
+        scale: torch.Tensor,
+        indices: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        weight, eps = self.norm2.weight, self.norm2.eps
+        if (
+            not 1 <= residual.shape[-1] <= 7168
+            or eps is None
+            or _accepts_mxfp8_input(self.mlp.fc1)
+            or indices.dtype not in (torch.int32, torch.int64)
+            or indices.device != residual.device
+            or any(
+                tensor is None
+                or tensor.dtype != _BF16_DTYPE
+                or tensor.device != residual.device
+                for tensor in (residual, gate, branch, weight, shift, scale)
+            )
+        ):
+            return None
+        op = _load_mindiesd_h3_op(residual.device, "indexed_gate_rms_norm_scale_shift")
+        if op is None:
+            return None
+        return op(
+            residual,
+            gate,
+            branch,
+            weight,
+            shift,
+            scale,
+            indices,
+            eps,
+            norm_in_fp32=False,
+            norm_out_fp32=False,
+        )
 
     def _fuses_gate_norm2(
         self,

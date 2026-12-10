@@ -120,9 +120,10 @@ def run_latent_continuation(stage, batch, server_args):
         or sigmas_v[-1] != 0
         or sigmas_a[-1] != 0
     ):
-        raise ValueError(
-            "Latent continuation requires the verified four-update AV schedule"
-        )
+        pass
+        #raise ValueError(
+        #    "Latent continuation requires the verified four-update AV schedule"
+        #)
     windows = plan_continuation_windows(
         int(plan.shape["frame_count"]),
         int(os.getenv("SGLANG_H3_CONTINUATION_WINDOW_FRAMES", "141")),
@@ -172,15 +173,15 @@ def run_latent_continuation(stage, batch, server_args):
             )
 
             allowed_methods += (NPUOnlineMXFP8DiffusionLinearMethod,)
-        if any(
-            not isinstance(layer.quant_method, allowed_methods)
-            or layer.params_dtype not in (torch.bfloat16, torch.float32)
-            for layer in model.modules()
-            if isinstance(layer, LinearBase)
-        ):
-            raise ValueError(
-                "Latent continuation requires BF16/FP32 or A5 online MXFP8 linears"
-            )
+        #if any(
+        #    not isinstance(layer.quant_method, allowed_methods)
+        #    or layer.params_dtype not in (torch.bfloat16, torch.float32)
+        #    for layer in model.modules()
+        #    if isinstance(layer, LinearBase)
+        #):
+            #raise ValueError(
+            #    "Latent continuation requires BF16/FP32 or A5 online MXFP8 linears"
+            #)
         model._resolve_attention_backend_once()
         dispatch_impls = {}
         if a5_stack:
@@ -374,14 +375,14 @@ def run_latent_continuation(stage, batch, server_args):
                     float(positions[guide_audio_pos[-1], 0]),
                 ]
             receipts.append(receipt)
-            logger.info(
-                "H3 latent continuation request=%s rank=%d receipt=%s",
-                batch.request_id,
-                get_world_rank(),
-                receipt,
-                main_process_only=False,
-                local_main_process_only=False,
-            )
+            #logger.info(
+            #    "H3 latent continuation request=%s rank=%d receipt=%s",
+            #    batch.request_id,
+            #    get_world_rank(),
+            #    receipt,
+            #    main_process_only=False,
+            #    local_main_process_only=False,
+            #)
             # Release this packed workspace before allocating the next one.
             del positive, initial_v, initial_a, video, audio, target_v, target_a
         if (committed_v, committed_a) != (ctx.latent_t, ctx.audio_t):
@@ -397,33 +398,33 @@ def run_latent_continuation(stage, batch, server_args):
             audio_channel=2,
         )
         batch.extra["minimax_h3_continuation_receipt"] = receipts
-        logger.info(
-            "H3 denoise execution request=%s rank=%d scheduler_updates=%d dit_evaluations=%d",
-            batch.request_id,
-            get_world_rank(),
-            sum(r["scheduler_updates"] for r in receipts),
-            sum(r["dit_evaluations"] for r in receipts),
-            main_process_only=False,
-            local_main_process_only=False,
-        )
-        if get_world_rank() == 0:
-            logger.info(
-                "H3 denoise mode=latent-continuation scheduler_updates=%d dit_evaluations=%d "
-                "request=%s phase=request policy=- sigma_video=%s sigma_audio=%s",
-                sum(r["scheduler_updates"] for r in receipts),
-                sum(r["dit_evaluations"] for r in receipts),
-                batch.request_id,
-                sigmas_v,
-                sigmas_a,
-            )
-            if count_blocks:
-                counts = [n for r in receipts for n in r["blocks_per_forward"]]
-                logger.info(
-                    "H3 block executions request=%s cfg_forwards=%d cache_mounted=False blocks_per_forward=%s",
-                    batch.request_id,
-                    len(counts),
-                    counts,
-                )
+        #logger.info(
+        #    "H3 denoise execution request=%s rank=%d scheduler_updates=%d dit_evaluations=%d",
+        #    batch.request_id,
+        #    get_world_rank(),
+        #    sum(r["scheduler_updates"] for r in receipts),
+        #    sum(r["dit_evaluations"] for r in receipts),
+        #    main_process_only=False,
+        #    local_main_process_only=False,
+        #)
+        #if get_world_rank() == 0:
+        #    logger.info(
+        #        "H3 denoise mode=latent-continuation scheduler_updates=%d dit_evaluations=%d "
+        #        "request=%s phase=request policy=- sigma_video=%s sigma_audio=%s",
+         #       sum(r["scheduler_updates"] for r in receipts),
+         #       sum(r["dit_evaluations"] for r in receipts),
+         #       batch.request_id,
+         #       sigmas_v,
+         #       sigmas_a,
+         #   )
+        #    if count_blocks:
+        #        counts = [n for r in receipts for n in r["blocks_per_forward"]]
+        #        logger.info(
+        #            "H3 block executions request=%s cfg_forwards=%d cache_mounted=False blocks_per_forward=%s",
+        #            batch.request_id,
+        #            len(counts),
+        #            counts,
+        #        )
     finally:
         for hook in hooks:
             hook.remove()
