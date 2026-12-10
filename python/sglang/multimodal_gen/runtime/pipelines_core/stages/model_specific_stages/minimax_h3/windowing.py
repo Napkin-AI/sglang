@@ -37,6 +37,7 @@ def prepare_windows(
     anchors=False,
     reuse_workspace=False,
     window_count=2,
+    coordinate_cache=None,
 ):
     frames, height, width = latent_shape
     frame_rows = packed["img_pos"].numel() // frames
@@ -144,6 +145,7 @@ def prepare_windows(
             latent_w=width,
             audio_t=a_stop - a_start,
             include_keyframe_cond=False,
+            coordinate_cache=coordinate_cache,
         )
         # Repack physical rows while keeping the original multimodal RoPE IDs.
         local = torch.cat((layout["text_pos"], layout["audio_pos"], layout["img_pos"]))

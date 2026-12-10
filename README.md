@@ -1,6 +1,10 @@
 # SGLang: Fast inference for LLMs and multimodal models
 
-## MiniMax-H3 A5: E1–E4
+## MiniMax-H3 A5
+
+Use the [A5 finalists handoff](A5_FINALISTS.md) for the C3-A0, C2-A0 and W3 device recipes.
+
+### Historical combined-branch recipes (E1–E4)
 
 Use a fresh shell for each experiment with the existing A5 environment, offline-merged
 FlashGen4 and LightVAE12. Replace the inline model paths and sparse policy with

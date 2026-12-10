@@ -825,8 +825,8 @@ def test_three_window_workspace_matches_nested_reference(offset, dtype):
             )
             for window in reference.windows
         ]
-        expected = reference._fuse_three(outputs, video, audio, None)
-        actual = candidate._fuse_three(outputs, video, audio, None)
+        expected = reference._fuse_multiple(outputs, video, audio, None)
+        actual = candidate._fuse_multiple(outputs, video, audio, None)
         for value, target in zip(actual, expected):
             assert torch.equal(value, target)
         current = tuple(value.data_ptr() for value in actual)

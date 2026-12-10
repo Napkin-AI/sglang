@@ -144,6 +144,7 @@ def run_latent_continuation(stage, batch, server_args):
     clean_a = torch.empty(noise_a.shape, dtype=torch.float32, device=device)
     committed_v = committed_a = 0
     emb = ctx.embeddings["positive"]
+    coordinate_cache = {} if os.getenv("SGLANG_H3_PREPOST_CASE") == "P1" else None
     receipts = []
     hooks = []
     count_blocks = os.getenv("SGLANG_H3_COUNT_BLOCKS") == "1"
@@ -248,7 +249,9 @@ def run_latent_continuation(stage, batch, server_args):
             guide_v = guide_a = None
             if index == 0:
                 packed = minimax_h3_packed_sequence(
-                    **geometry, include_keyframe_cond=False
+                    **geometry,
+                    include_keyframe_cond=False,
+                    coordinate_cache=coordinate_cache,
                 )
             else:
                 guide_v = clean_v[v0:committed_v].reshape(-1, 96)
@@ -265,6 +268,7 @@ def run_latent_continuation(stage, batch, server_args):
                         )
                     ],
                     temporal_offset=window.start * (40.0 / 24.0),
+                    coordinate_cache=coordinate_cache,
                 )
             tags = packed["token_tags"]
             tags[packed["text_pos"].view(-1)] = (
@@ -332,8 +336,31 @@ def run_latent_continuation(stage, batch, server_args):
             target_a = audio[positive.audio_target_slice].reshape(2, a1 - a0, 32)
             clean_v[committed_v : v0 + vt].copy_(target_v[overlap_v:])
             clean_a[:, committed_a:a1].copy_(target_a[:, overlap_a:])
+            guide_sources = []
+            for source in receipts:
+                video_start, video_stop = source["video_commit"]
+                audio_start, audio_stop = source["audio_commit"]
+                video_start = max(video_start, v0)
+                audio_start = max(audio_start, a0)
+                if video_start < video_stop or audio_start < audio_stop:
+                    guide_sources.append(
+                        dict(
+                            source_chunk=source["chunk"],
+                            video_rows=[video_start, video_stop]
+                            if video_start < video_stop
+                            else None,
+                            audio_rows=[audio_start, audio_stop]
+                            if audio_start < audio_stop
+                            else None,
+                        )
+                    )
+            video_commit = [committed_v, v0 + vt]
+            audio_commit = [committed_a, a1]
             committed_v, committed_a = v0 + vt, a1
             receipt = dict(
+                video_commit=video_commit,
+                audio_commit=audio_commit,
+                guide_sources=guide_sources,
                 chunk=index,
                 frames=[window.start, window.stop],
                 audio_grid=[a0, a1],
