@@ -20,9 +20,9 @@ from sglang.srt.hardware_backend.npu.quantization.linear_method_npu import (
     NPUMXFP8LinearMethod,
 )
 from sglang.srt.hardware_backend.npu.utils import is_ascend_950
-from sglang.srt.layers.quantization.utils import _module_path_match, is_layer_skipped
 from sglang.srt.layers.quantization.fp8 import Fp8Config as SRTFp8Config
 from sglang.srt.layers.quantization.fp8 import Fp8LinearMethod as SRTFp8LinearMethod
+from sglang.srt.layers.quantization.utils import _module_path_match, is_layer_skipped
 from sglang.srt.layers.utils import copy_or_rebind_param
 
 
@@ -130,7 +130,7 @@ class NPUOnlineMXFP8DiffusionLinearMethod(NPUMXFP8LinearMethod):
         layer._diffusion_mxfp8_processed = True
 
     def apply(self, layer, x, bias=None):
-        if x.dtype not in (torch.float16, torch.bfloat16):
+        if not isinstance(x, tuple) and x.dtype not in (torch.float16, torch.bfloat16):
             raise ValueError("Online Ascend MXFP8 requires BF16/FP16 activations")
         return super().apply(layer, x, bias)
 

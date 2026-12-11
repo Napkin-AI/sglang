@@ -58,6 +58,9 @@ if TYPE_CHECKING:
     SGLANG_DIFFUSION_MINIMAX_H3_ADALN_GPU_PLANS: int = 64
     SGLANG_DIFFUSION_MINIMAX_H3_ADALN_FP32: bool = False
     SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_FUSION: bool = False
+    SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_MXFP8: bool = False
+    SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_EAGLE_FFN: bool = False
+    SGLANG_H3_VAE_NPU_GRAPH: bool = False
     SGLANG_DIFFUSION_MINIMAX_H3_RESIZE_GPU: bool = True
     SGLANG_DIFFUSION_MINIMAX_H3_RESIZE_THREADS: int = 4
     SGLANG_DIFFUSION_CONVROT_INT8_BACKEND: str = "auto"
@@ -405,6 +408,13 @@ environment_variables: dict[str, Callable[[], Any]] = {
     ),
     "SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_FUSION": _lazy_bool(
         "SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_FUSION"
+    ),
+    "SGLANG_H3_VAE_NPU_GRAPH": _lazy_bool("SGLANG_H3_VAE_NPU_GRAPH"),
+    "SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_EAGLE_FFN": _lazy_bool(
+        "SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_EAGLE_FFN"
+    ),
+    "SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_MXFP8": _lazy_bool(
+        "SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_MXFP8"
     ),
     # MiniMax-H3 image: quantize and LANCZOS-resize the decoded canvas on the
     # GPU (byte-identical to Pillow, verified once per geometry at first use,

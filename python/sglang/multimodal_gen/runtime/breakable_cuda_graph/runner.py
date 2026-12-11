@@ -300,6 +300,8 @@ class BaseBreakableCudaGraphRunner:
                 e,
             )
             self._blocked.add(key)
+            if self.device.type == "npu" and not self.entries:
+                self._pool = None
             return False
         self.entries[key] = entry
         self._evict_entries_if_needed()

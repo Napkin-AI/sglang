@@ -472,7 +472,13 @@ def _norm(
 def _load_mindiesd_h3_op(device: torch.device, name: str):
     soc = torch.npu.get_device_name(device).lower()
     supported = ("ascend910b", "ascend950")
-    if name == "eagle_split_norm_rope_concat":
+    if name in (
+        "eagle_ffn_linear",
+        "indexed_gate",
+        "rms_norm_indexed_scale_shift_dynamic_mx_quant",
+    ):
+        supported = ("ascend950",)
+    elif name == "eagle_split_norm_rope_concat":
         supported += ("ascend910c", "ascend910_93")
     if not soc.startswith(supported):
         return None
@@ -487,11 +493,50 @@ def _load_mindiesd_h3_op(device: torch.device, name: str):
             op = getattr(mindiesd, name, None)
         else:
             op = None
+    elif name == "rms_norm_indexed_scale_shift_dynamic_mx_quant":
+        op = getattr(mindiesd, name, None)
+    elif name == "indexed_gate":
+        try:
+            from mindiesd.fused_ops import indexed_gate as op
+        except (ImportError, OSError):
+            op = None
     else:
         op = getattr(torch.ops.mindiesd, name, None)
     if op is None:
         logger.warning("MindIE-SD operator %s is unavailable", name)
     return op
+
+
+def _mindiesd_mxfp8_norm_op(x, norm, shift, scale, linear):
+    if (
+        x.device.type != "npu"
+        or not envs.SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_MXFP8
+        or torch.compiler.is_compiling()
+        or is_in_breakable_cuda_graph()
+        or x.dtype != _BF16_DTYPE
+        or x.ndim != 2
+        or not x.shape[0]
+        or x.shape[-1] % 64
+        or norm.weight is None
+        or norm.eps is None
+        or any(
+            t.dtype != x.dtype or t.device != x.device
+            for t in (norm.weight, shift, scale)
+        )
+        or type(linear) is not MergedColumnParallelLinear
+    ):
+        return None
+
+    from sglang.srt.hardware_backend.npu.quantization.linear_method_npu import (
+        NPUMXFP8LinearMethod,
+    )
+
+    # Only the native paired E8M0 layout consumes the output of this op.
+    if not isinstance(linear.quant_method, NPUMXFP8LinearMethod):
+        return None
+    return _load_mindiesd_h3_op(
+        x.device, "rms_norm_indexed_scale_shift_dynamic_mx_quant"
+    )
 
 
 def _rotate_half(x: torch.Tensor) -> torch.Tensor:
@@ -572,6 +617,7 @@ def _modulate_gate(
     *,
     dtype: torch.dtype,
     allow_inplace: bool = True,
+    mindiesd_fusion: bool = False,
 ) -> torch.Tensor:
     """Apply an indexed gated residual, optionally reusing the input buffer.
     ``other`` may be a two-rank row-parallel ``PartialSum``: the BF16 gate
@@ -593,6 +639,22 @@ def _modulate_gate(
         return indexed_gate_bf16(x, gate, other, indices)
     if isinstance(other, PartialSum):
         other = other.reduce()
+    if (
+        mindiesd_fusion
+        and dtype == _BF16_DTYPE
+        and x.shape == other.shape
+        and x.ndim == 2
+        and x.numel()
+        and all(
+            t.dtype == _BF16_DTYPE and t.device == x.device and t.stride(-1) == 1
+            for t in (x, gate, other)
+        )
+        and not torch.compiler.is_compiling()
+        and not is_in_breakable_cuda_graph()
+    ):
+        op = _load_mindiesd_h3_op(x.device, "indexed_gate")
+        if op is not None:
+            return op(x, gate, other, indices)
     if kernel and gate.dtype == _FP32_DTYPE:
         if allow_inplace:
             return indexed_gate_fp32_(x, gate, other, indices)
@@ -2132,6 +2194,11 @@ class MiniMaxH3MLP(nn.Module):
         prefix: str,
     ) -> None:
         super().__init__()
+        if (
+            current_platform.is_npu()
+            and envs.SGLANG_DIFFUSION_MINIMAX_H3_MINDIESD_EAGLE_FFN
+        ):
+            MINIMAX_H3_NORM_MODULATE.mark(self)
         # As with qkv, gate and up are two independently sharded logical
         # matrices even though the checkpoint stores them fused.
         self.fc1 = MergedColumnParallelLinear(
@@ -2171,7 +2238,38 @@ class MiniMaxH3MLP(nn.Module):
             if isinstance(self.fc2.quant_method, NPUOnlineW8A8DiffusionLinearMethod):
                 self._npu_w8a8_swiglu = self.fc2.quant_method
 
+    def _eagle_ffn(self, x: torch.Tensor) -> torch.Tensor | None:
+        if (
+            x.device.type != "npu"
+            or torch.compiler.is_compiling()
+            or is_in_breakable_cuda_graph()
+            or x.dtype not in (torch.float16, _BF16_DTYPE)
+            or x.ndim != 2
+            or not x.shape[0]
+            or type(self.fc1) is not MergedColumnParallelLinear
+            or type(self.fc2) is not RowParallelLinear
+        ):
+            return None
+        for linear in (self.fc1, self.fc2):
+            if (
+                type(linear.quant_method) is not UnquantizedLinearMethod
+                or linear.bias is not None
+                or linear.weight.device != x.device
+                or linear.weight.dtype != x.dtype
+                or not linear.weight.is_contiguous()
+            ):
+                return None
+        op = _load_mindiesd_h3_op(x.device, "eagle_ffn_linear")
+        if op is None:
+            return None
+        local = op(x, self.fc1.weight, self.fc2.weight, None, None, "swiglu", 0)
+        return self.fc2.collect_output(local)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not isinstance(x, tuple) and MINIMAX_H3_NORM_MODULATE.is_enabled(self):
+            fused = self._eagle_ffn(x)
+            if fused is not None:
+                return fused
         if not isinstance(x, tuple) and x.device.type == "mps":
             out = torch.empty_like(x)
             for start in range(0, x.shape[0], _MPS_MLP_TOKEN_CHUNK_SIZE):
@@ -2450,7 +2548,28 @@ class MiniMaxH3DiTBlock(nn.Module):
         # a block-local buffer.
         residual = x
         h_prequant = None
-        if _accepts_mxfp8_input(self.attn.qkv_proj):
+        fuse_norm = MINIMAX_H3_NORM_MODULATE.is_enabled(self)
+        mx_norm1 = None
+        if (
+            fuse_norm
+            and self.attn.hybrid is None
+            and self.attn.to_gate_compress is None
+        ):
+            mx_norm1 = _mindiesd_mxfp8_norm_op(
+                x, self.norm1, shift_msa, scale_msa, self.attn.qkv_proj
+            )
+        if mx_norm1 is not None:
+            # Dense attention uses x only for metadata once qkv is prequantized.
+            h = x
+            h_prequant = mx_norm1(
+                x,
+                self.norm1.weight,
+                shift_msa,
+                scale_msa,
+                combined_indices,
+                self.norm1.eps,
+            )
+        elif _accepts_mxfp8_input(self.attn.qkv_proj):
             h = self.norm1(x)
             if can_use_mxfp8_swizzled(h):
                 # the bf16 modulated rows stay in h for the VDN branch projections
@@ -2508,14 +2627,24 @@ class MiniMaxH3DiTBlock(nn.Module):
             protected = max(1, (self.num_layers + 9) // 10)
             if protected <= self.layer_index < self.num_layers - protected:
                 active_rows = selective_ffn_rows[self.layer_index % 4]
-        if mindiesd_fusion and selective_ffn_rows is None:
+        mx_norm2 = None
+        if fuse_norm and selective_ffn_rows is None:
+            mx_norm2 = _mindiesd_mxfp8_norm_op(
+                residual, self.norm2, shift_mlp, scale_mlp, self.mlp.fc1
+            )
+        if mindiesd_fusion and selective_ffn_rows is None and mx_norm2 is None:
             fused = self._mindiesd_gate_norm2(
                 residual, gate_msa, h, shift_mlp, scale_mlp, combined_indices
             )
             if fused is not None:
                 residual, h = fused
                 return _modulate_gate(
-                    residual, gate_mlp, self.mlp(h), combined_indices, dtype=_BF16_DTYPE
+                    residual,
+                    gate_mlp,
+                    self.mlp(h),
+                    combined_indices,
+                    dtype=_BF16_DTYPE,
+                    mindiesd_fusion=mindiesd_fusion,
                 )
         if active_rows is None and self._fuses_gate_norm2(
             residual, gate_msa, h, shift_mlp, scale_mlp, combined_indices
@@ -2544,7 +2673,12 @@ class MiniMaxH3DiTBlock(nn.Module):
                 normed, shift_mlp, scale_mlp, combined_indices, dtype=_BF16_DTYPE
             )
             return _modulate_gate(
-                residual, gate_mlp, self.mlp(h), combined_indices, dtype=_BF16_DTYPE
+                residual,
+                gate_mlp,
+                self.mlp(h),
+                combined_indices,
+                dtype=_BF16_DTYPE,
+                mindiesd_fusion=mindiesd_fusion,
             )
         x = _modulate_gate(
             residual,
@@ -2553,6 +2687,7 @@ class MiniMaxH3DiTBlock(nn.Module):
             combined_indices,
             dtype=_BF16_DTYPE,
             allow_inplace=not self.preserve_input_for_cache_dit,
+            mindiesd_fusion=mindiesd_fusion and mx_norm2 is None,
         )
 
         full_residual = x
@@ -2562,7 +2697,18 @@ class MiniMaxH3DiTBlock(nn.Module):
             x = x.index_select(0, active_rows)
             combined_indices = combined_indices.index_select(0, active_rows)
         residual = x
-        if _accepts_mxfp8_input(self.mlp.fc1):
+        if mx_norm2 is not None:
+            h = self.mlp(
+                mx_norm2(
+                    x,
+                    self.norm2.weight,
+                    shift_mlp,
+                    scale_mlp,
+                    combined_indices,
+                    self.norm2.eps,
+                )
+            )
+        elif _accepts_mxfp8_input(self.mlp.fc1):
             h = self.norm2(x)
             if can_use_mxfp8_swizzled(h):
                 _, h_fp8, h_scales = indexed_scale_shift_mxfp8_(
@@ -2584,7 +2730,7 @@ class MiniMaxH3DiTBlock(nn.Module):
                 dtype=_BF16_DTYPE,
                 fused=MINIMAX_H3_NORM_MODULATE.is_enabled(self),
             )
-            if active_rows is None:
+            if active_rows is None and not mindiesd_fusion:
                 return self._mlp_gated_residual(
                     residual, gate_mlp, h, combined_indices, peer
                 )
@@ -2596,6 +2742,7 @@ class MiniMaxH3DiTBlock(nn.Module):
             h,
             combined_indices,
             dtype=_BF16_DTYPE,
+            mindiesd_fusion=mindiesd_fusion,
         )
         if active_rows is not None:
             return full_residual.index_copy_(0, active_rows, result)

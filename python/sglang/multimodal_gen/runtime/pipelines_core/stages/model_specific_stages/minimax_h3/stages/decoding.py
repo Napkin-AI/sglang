@@ -817,8 +817,22 @@ class MiniMaxH3DecodingStage(DecodingStage):
                         use_nvenc=diffusion_envs.SGLANG_USE_NVENC,
                     )
                     decode_kwargs["on_frames"] = stream
+                graph_context = nullcontext()
+                if current_platform.is_npu() and diffusion_envs.SGLANG_H3_VAE_NPU_GRAPH:
+                    graph_context = selected_video_vae.use_npu_decode_graph(
+                        enabled=(
+                            not server_args.enable_torch_compile
+                            and server_args.residency_mode("video_vae") == RESIDENT
+                            and not selected_video_vae.layerwise_offload_managers
+                        ),
+                        # The encoder's writer thread can enqueue NPU copies.
+                        # Warmed graph pools still replay with active streaming.
+                        allow_capture=stream is None,
+                        request_id=batch.request_id,
+                    )
                 try:
                     with (
+                        graph_context,
                         maybe_record_function("h3_vae_video_decode", enabled=trace_npu),
                         use_vae_fast_path(
                             selected_video_vae,

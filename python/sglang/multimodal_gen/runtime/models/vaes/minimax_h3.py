@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 import torch
 
+from sglang.multimodal_gen import envs
 from sglang.multimodal_gen.configs.models.vaes.minimax_h3_audio import (
     MiniMaxH3AudioVAEConfig,
 )
@@ -27,6 +28,9 @@ from sglang.multimodal_gen.runtime.models.vaes.fast_path_gate import (
 )
 from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_audio_vae import (
     DacAudioVAE,
+)
+from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_vae_npu_graph import (
+    TileDecodeGraphCache,
 )
 from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_video_vae import (
     AutoencoderKLLegacy,
@@ -103,6 +107,10 @@ class MiniMaxH3VideoVAE(AutoencoderKLLegacy, LayerwiseOffloadableModuleMixin):
         self._npu_tile_shape = None
         self.decoder_tile_shape = None
         self._p02_receipt = None
+        self._tile_graph_cache = None
+        self._tile_graph_capture = None
+        if current_platform.is_npu() and envs.SGLANG_H3_VAE_NPU_GRAPH:
+            self._tile_graph_cache = TileDecodeGraphCache()
         geometry = os.getenv("SGLANG_H3_VAE_TILE_SHAPE")
         if geometry is not None:
             if (
@@ -151,8 +159,61 @@ class MiniMaxH3VideoVAE(AutoencoderKLLegacy, LayerwiseOffloadableModuleMixin):
                 self.decoder_tile_batch,
             )
 
+    def _apply(self, fn, recurse=True):
+        cache = getattr(self, "_tile_graph_cache", None)
+        if cache is not None:
+            cache.clear()
+        return super()._apply(fn, recurse=recurse)
+
     def prepare_decoder_autocast_weights(self, dtype) -> int:
-        return self.decoder.prepare_autocast_linear_weights(dtype)
+        changed = self.decoder.prepare_autocast_linear_weights(dtype)
+        if changed and self._tile_graph_cache is not None:
+            self._tile_graph_cache.clear()
+        return changed
+
+    @contextmanager
+    def use_npu_decode_graph(
+        self, *, enabled: bool, allow_capture: bool, request_id: str
+    ):
+        cache = self._tile_graph_cache
+        if cache is None or not enabled or not self.decoder_tiling or self.training:
+            yield
+            return
+        captured, replayed = cache.captures, cache.replays
+        previous_capture = self._tile_graph_capture
+        self._tile_graph_capture = allow_capture
+        try:
+            yield
+        finally:
+            self._tile_graph_capture = previous_capture
+            logger.info(
+                "MiniMax H3 VAE NPU graph request=%s captures=%d replays=%d",
+                request_id,
+                cache.captures - captured,
+                cache.replays - replayed,
+                main_process_only=False,
+                local_main_process_only=False,
+            )
+
+    def _run_tile_tasks(
+        self, tiles, tile_indices, forward_fn, cls_agg=None, *, tile_batch: int = 1
+    ):
+        if (
+            getattr(self, "_tile_graph_capture", None) is not None
+            and forward_fn == self.decode
+        ):
+            forward_fn = self._decode_tile_graph
+        return super()._run_tile_tasks(
+            tiles, tile_indices, forward_fn, cls_agg, tile_batch=tile_batch
+        )
+
+    def _decode_tile_graph(self, latent):
+        return self._tile_graph_cache.decode(
+            self.decode,
+            latent,
+            self.decoder,
+            allow_capture=self._tile_graph_capture,
+        )
 
     @contextmanager
     def use_npu_tile_geometry(self, latent, *, enabled, request_id):
