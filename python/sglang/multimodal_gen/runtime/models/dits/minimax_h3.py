@@ -517,8 +517,8 @@ def _mindiesd_mxfp8_norm_op(x, norm, shift, scale, linear):
         or x.ndim != 2
         or not x.shape[0]
         or x.shape[-1] % 64
+        or not isinstance(norm, RMSNorm)
         or norm.weight is None
-        or norm.eps is None
         or any(
             t.dtype != x.dtype or t.device != x.device
             for t in (norm.weight, shift, scale)
@@ -2567,7 +2567,7 @@ class MiniMaxH3DiTBlock(nn.Module):
                 shift_msa,
                 scale_msa,
                 combined_indices,
-                self.norm1.eps,
+                self.norm1.variance_epsilon,
             )
         elif _accepts_mxfp8_input(self.attn.qkv_proj):
             h = self.norm1(x)
@@ -2705,7 +2705,7 @@ class MiniMaxH3DiTBlock(nn.Module):
                     shift_mlp,
                     scale_mlp,
                     combined_indices,
-                    self.norm2.eps,
+                    self.norm2.variance_epsilon,
                 )
             )
         elif _accepts_mxfp8_input(self.mlp.fc1):
