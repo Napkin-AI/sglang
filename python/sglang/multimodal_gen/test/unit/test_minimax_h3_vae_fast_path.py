@@ -16,6 +16,7 @@ from sglang.multimodal_gen.configs.pipeline_configs.minimax_h3 import (
     FastH3PipelineConfig,
     MiniMaxH3PipelineConfig,
 )
+from sglang.multimodal_gen.runtime.layers import layernorm
 from sglang.multimodal_gen.runtime.models.vaes import minimax_h3_vae_cuda_opt
 from sglang.multimodal_gen.runtime.models.vaes.fast_path_gate import (
     VaeFastPathGate,
@@ -44,6 +45,25 @@ from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_video_vae.vit_utils im
 )
 from sglang.test.kernels.minimax_h3_vae import _h3_install_gate as _install_gate
 from sglang.test.kernels.minimax_h3_vae import _h3_tiny_vae as _tiny_vae
+
+
+@pytest.mark.parametrize("input_dtype", [torch.float32, torch.bfloat16])
+def test_npu_vae_rmsnorm_preserves_activation_precision(monkeypatch, input_dtype):
+    norm = layernorm.RMSNorm(32, eps=1e-5).to(dtype=torch.bfloat16)
+    x = torch.randn(2, 32, dtype=input_dtype)
+    kernel = mock.Mock(return_value=(x, None))
+    monkeypatch.setattr(
+        layernorm, "npu_norm_ops", SimpleNamespace(rms_norm=kernel), raising=False
+    )
+
+    assert norm.forward_npu(x) is x
+    kernel.assert_called_once()
+    actual_x, gamma, epsilon = kernel.call_args.args
+    assert actual_x is x
+    assert gamma.dtype == input_dtype
+    assert torch.equal(gamma, norm.weight.to(input_dtype))
+    assert norm.weight.dtype == torch.bfloat16
+    assert epsilon == norm.variance_epsilon
 
 
 def test_decoder_precision_island_overrides_device_autocast():

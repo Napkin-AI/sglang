@@ -285,7 +285,12 @@ class RMSNorm(CustomOp):
                 residual, x, self.weight.data, self.variance_epsilon
             )
             return out, residual_out
-        return npu_norm_ops.rms_norm(x, self.weight.data, self.variance_epsilon)[0]
+        weight = self.weight.data
+        # NPU RMSNorm requires FP32 gamma for an FP32 activation. Preserve the
+        # activation precision when callers such as H3 VAE store gamma in BF16.
+        if x.dtype == torch.float32 and weight.dtype in (torch.float16, torch.bfloat16):
+            weight = weight.float()
+        return npu_norm_ops.rms_norm(x, weight, self.variance_epsilon)[0]
 
     def forward_hip(
         self,
