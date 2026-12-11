@@ -9,9 +9,29 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+from sglang.multimodal_gen.runtime.models.vaes.minimax_h3_audio_vae.audio_vae import (
+    DacAudioVAE,
+)
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.stages import (
     decoding,
 )
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_audio_decode_aligns_latents_with_projection_weights(dtype):
+    vae = DacAudioVAE.__new__(DacAudioVAE)
+    torch.nn.Module.__init__(vae)
+    vae.dec_in_proj = torch.nn.Conv1d(4, 8, 1, dtype=dtype)
+    vae.decoder = torch.nn.Conv1d(8, 1, 3, padding=1, dtype=dtype)
+    latent = torch.randn(2, 4, 16, dtype=torch.float32)
+
+    with torch.no_grad():
+        waveform = vae.decode(latent)
+        expected = vae.decoder(vae.dec_in_proj(latent.to(dtype=dtype)))
+
+    assert latent.dtype == torch.float32
+    assert waveform.dtype == dtype
+    torch.testing.assert_close(waveform, expected, atol=0, rtol=0)
 
 
 @pytest.fixture

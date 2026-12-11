@@ -335,5 +335,6 @@ class DacAudioVAE(nn.Module):
         Tensor[B x 1 x length]
             Decoded audio data.
         """
-        z = self.dec_in_proj(z)
+        # H3 denoising and latent denormalization can leave z in FP32.
+        z = self.dec_in_proj(z.to(dtype=self.dec_in_proj.weight.dtype))
         return self.decoder(z)
