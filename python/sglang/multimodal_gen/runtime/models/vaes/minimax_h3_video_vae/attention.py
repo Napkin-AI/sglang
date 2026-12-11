@@ -23,6 +23,8 @@ from sglang.multimodal_gen.runtime.platforms import (
     current_platform,
 )
 from sglang.multimodal_gen.runtime.utils.logging_utils import init_logger
+from sglang.srt.hardware_backend.npu import get_torch_npu
+from sglang.srt.utils.device import is_device_stream_capturing
 
 from .vit_utils import apply_rotary_pos_emb_qk, native_rope_cache
 
@@ -60,6 +62,25 @@ def _math_sdpa(query, key, value):
         attn = torch.matmul(query * scale, key.transpose(-2, -1) * scale)
         out = torch.matmul(torch.softmax(attn, -1), value)
     return out.to(out_dtype)
+
+
+def _npu_capture_sdpa(query, key, value):
+    # TorchNPU SDPA dispatches to legacy fusion attention on Ascend 950.
+    # With dropout off, sync=True removes its secondary-stream event tail.
+    heads = query.shape[2]
+    q, k, v = (t.transpose(1, 2) for t in (query, key, value))
+    out = get_torch_npu().npu_fusion_attention(
+        q,
+        k,
+        v,
+        heads,
+        "BNSD",
+        scale=1.0 / math.sqrt(query.shape[-1]),
+        keep_prob=1.0,
+        gen_mask_parallel=False,
+        sync=True,
+    )[0]
+    return out.transpose(1, 2)
 
 
 def _sdpa_attention(query, key, value):
@@ -283,13 +304,24 @@ class Attention(nn.Module):
                     self.norm_q, query, npu_norm=self._npu_qk_rms_norm
                 )
             if self.norm_k is not None:
-                key = _apply_qk_norm(
-                    self.norm_k, key, npu_norm=self._npu_qk_rms_norm
-                )
+                key = _apply_qk_norm(self.norm_k, key, npu_norm=self._npu_qk_rms_norm)
             if rotary_pos_emb is not None:
                 query, key = apply_rotary_pos_emb_qk(query, key, rotary_pos_emb)
 
-        if self.attn is not None and query.dtype in (torch.float16, torch.bfloat16):
+        use_backend = self.attn is not None and query.dtype in (
+            torch.float16,
+            torch.bfloat16,
+        )
+        if (
+            query.device.type == "npu"
+            and envs.SGLANG_H3_VAE_NPU_GRAPH
+            and (
+                not use_backend or self.attn.backend is AttentionBackendEnum.TORCH_SDPA
+            )
+            and is_device_stream_capturing(query.device)
+        ):
+            hidden_states = _npu_capture_sdpa(query, key, value)
+        elif use_backend:
             hidden_states = self.attn(query, key, value)
         else:
             # FlashAttention kernels do not accept FP32. Preserve the explicit

@@ -81,7 +81,13 @@ class TileDecodeGraphCache:
                     with npu.graph(graph, stream=capture):
                         static_output = eager(static_input)
                 except RuntimeError as error:
-                    if not _unsupported_capture(error):
+                    if (
+                        not (
+                            _unsupported_capture(error)
+                            or _unjoined_capture_stream(error)
+                        )
+                        or npu.is_current_stream_capturing()
+                    ):
                         raise
                     self._entries[key] = None
                     logger.warning(
@@ -128,4 +134,15 @@ def _unsupported_capture(error: RuntimeError) -> bool:
     return isinstance(error, NotImplementedError) or any(
         reason in message
         for reason in ("not support", "unsupported", "not implemented")
+    )
+
+
+def _unjoined_capture_stream(error: RuntimeError) -> bool:
+    # CANN 107025 also covers other failures. Only this capture-end rejection
+    # can use the existing eager bucket fallback.
+    message = str(error).lower()
+    return (
+        "capture_end" in message
+        and "107025" in message
+        and "stream that was not joined to the origin" in message
     )

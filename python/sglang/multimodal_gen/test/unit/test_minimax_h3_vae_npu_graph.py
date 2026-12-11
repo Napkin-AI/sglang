@@ -40,6 +40,7 @@ def fake_npu(monkeypatch):
     class Backend:
         capturing = None
         capture_error = None
+        capture_end_error = None
 
         def __init__(self):
             self.caller = SimpleNamespace(npu_stream=1, wait_stream=Mock())
@@ -69,6 +70,8 @@ def fake_npu(monkeypatch):
                 yield
             finally:
                 self.capturing = None
+                if self.capture_end_error is not None:
+                    raise self.capture_end_error
 
         def eager(self, latent):
             result = _Tile(tuple(v * 2 for v in latent.values))
@@ -115,5 +118,21 @@ def test_unsupported_bucket_runs_eager_and_device_errors_surface(fake_npu):
 
     assert cache.decode(fake_npu.eager, _Tile((3,)), decoder).values == (6,)
     with pytest.raises(RuntimeError, match="device error"):
+        cache.decode(fake_npu.eager, _Tile((3, 4)), decoder)
+    assert (cache.captures, cache.replays) == (0, 0)
+
+
+def test_unjoined_stream_capture_end_only_disables_the_failed_bucket(fake_npu):
+    cache = TileDecodeGraphCache()
+    decoder = SimpleNamespace(_rotary_pos_emb_cache=None)
+    fake_npu.capture_end_error = RuntimeError(
+        "capture_end: endCaptureErr, error code is 107025; "
+        "capture model contains a stream that was not joined to the origin stream"
+    )
+    assert cache.decode(fake_npu.eager, _Tile((2,)), decoder).values == (4,)
+    assert not fake_npu.is_current_stream_capturing()
+    fake_npu.capture_end_error = RuntimeError("capture_end: error code is 107025")
+    assert cache.decode(fake_npu.eager, _Tile((3,)), decoder).values == (6,)
+    with pytest.raises(RuntimeError, match="107025"):
         cache.decode(fake_npu.eager, _Tile((3, 4)), decoder)
     assert (cache.captures, cache.replays) == (0, 0)
